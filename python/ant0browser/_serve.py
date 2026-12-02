@@ -263,7 +263,7 @@ def serve(port=None, host="127.0.0.1", allow_origins=None, user_data_dir=None,
     Without them the engine opens ``chrome://ungoogled-first-run`` in the first tab.
     """
     # Lazy import to avoid a circular import at module load (this module is imported by __init__).
-    from . import _prepare, _resolve_identity_option, _take_internal
+    from . import _prepare, _resolve_identity_option, _take_internal, _take_persona_os
     from ._fonts import apply_font_env
     from ._launchopts import proxy_bypass_args
     from ._shaderdialect import apply_shader_dialect
@@ -296,6 +296,7 @@ def serve(port=None, host="127.0.0.1", allow_origins=None, user_data_dir=None,
             apply_widevine_launch(user_data_dir, kwargs, quiet=quiet)
         exe, args, pw_kwargs, _humanize, _show, _seed = _prepare(kwargs)
         _native, _dpr, font_pack, runtime_release = _take_internal(pw_kwargs)
+        persona_os = _take_persona_os(pw_kwargs)
 
         prox = pw_kwargs.get("proxy")
         proxy_server = prox.get("server") if isinstance(prox, dict) else None
@@ -305,8 +306,8 @@ def serve(port=None, host="127.0.0.1", allow_origins=None, user_data_dir=None,
         # Same env helpers as launch(): os.environ < font wiring < caller env, then the shader
         # dialect (validated here, so a bad value raises the same error launch() raises).
         env_kw = {"env": pw_kwargs["env"]} if pw_kwargs.get("env") else {}
-        apply_font_env(exe, env_kw, font_pack)  # Linux: FONTCONFIG_FILE -> real font pack or clones (no-op elsewhere)
-        apply_shader_dialect(shader_dialect, env_kw)  # after fonts: that helper rebuilds the env
+        apply_font_env(exe, env_kw, font_pack, persona_os)  # Linux: FONTCONFIG_FILE -> real font pack or clones (no-op elsewhere)
+        apply_shader_dialect(shader_dialect, env_kw, quiet=quiet)  # after fonts: that helper rebuilds the env
         # Playwright drops None values and str()s the rest; Popen would raise TypeError instead.
         env = {k: str(v) for k, v in (env_kw.get("env") or os.environ).items() if v is not None}
 
@@ -398,10 +399,10 @@ def serve(port=None, host="127.0.0.1", allow_origins=None, user_data_dir=None,
 def _cdp_args(port, host, origins, user_data_dir, headless, proxy_server, engine_args,
               proxy_bypass=(), no_sandbox=False):
     """The switches ``serve()`` appends after the engine args: CDP endpoint, profile dir, the
-    first-run hygiene switches, headless, the proxy server, and finally ``about:blank`` when
+    first-run hygiene switches, headless (or, headful, the occluded-windows switch), the proxy server, and finally ``about:blank`` when
     ``engine_args`` carries no URL positional. Pure, so the arg set is testable without a binary;
     mirrors the Node SDK's ``launchPlan()`` tail exactly."""
-    from ._launchopts import FIRST_RUN_HYGIENE_ARGS, default_start_url_args
+    from ._launchopts import FIRST_RUN_HYGIENE_ARGS, default_start_url_args, headful_args
 
     # Playwright's launch() adds the first-run hygiene switches itself; a direct spawn must add
     # them, or the first tab is chrome://ungoogled-first-run (see FIRST_RUN_HYGIENE_ARGS).
@@ -414,6 +415,9 @@ def _cdp_args(port, host, origins, user_data_dir, headless, proxy_server, engine
     cdp.extend(FIRST_RUN_HYGIENE_ARGS)
     if headless:
         cdp.append("--headless=new")
+    # Playwright's launch() also passes --disable-backgrounding-occluded-windows; a headful direct
+    # spawn adds it so a covered window is not reported hidden (see HEADFUL_ARGS).
+    cdp.extend(headful_args(headless, engine_args))
     # A Playwright proxy dict can't be applied without Playwright; forward the server as
     # --proxy-server for the direct launch (authed proxies: answer Fetch.authRequired over CDP,
     # or use launch()/launch_persistent_context() which handle proxy auth for you).

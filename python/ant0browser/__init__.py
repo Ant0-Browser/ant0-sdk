@@ -61,7 +61,7 @@ from ._launchopts import (  # noqa: F401  (web_bluetooth_args re-exported for te
     webrtc_default_deny_args,
 )
 from ._render import check_render_coherence
-from ._warnings import emit_coherence_warnings, emit_persona_notices, gpu_host_missing_for
+from ._warnings import emit_coherence_warnings, emit_persona_notices, gpu_host_missing_for, apply_software_gpu_default, emit_software_gpu_warning, engine_has_gpu_canvas_fixes
 from ._widevine import apply_widevine_launch, fetch_widevine, seed_widevine
 from .download import ensure_binary
 from .geoip import resolve_geo
@@ -181,7 +181,7 @@ __all__ = [
     "RELEASE",
     "__version__",
 ]
-__version__ = "0.2.2"
+__version__ = "0.2.3b2"
 
 _pw = None  # the shared, lazily-started Playwright driver (one per process)
 
@@ -293,6 +293,10 @@ def _prepare(kwargs):
         kwargs.pop("proxy", None)
     else:
         kwargs["proxy"] = proxy
+    # A software-adapter host reports its real GPU strings (default only; the caller's value wins).
+    # The engine release is only known once it is resolved below; the default is withdrawn there for an
+    # engine older than ant0.8 (so its warning is deferred until then).
+    gpu_default_applied = apply_software_gpu_default(fp, identity_mode, quiet=True)
     # Persona scale: --force-device-scale-factor comes from fingerprint_args; a headed window is kept
     # on the real display (the caller's own args are appended later and win).
     dpr = persona_dpr(fp)
@@ -331,6 +335,7 @@ def _prepare(kwargs):
         if font_pack:
             pack_fams = pack_families(font_pack)
     kwargs["_ant0_font_pack"] = font_pack
+    kwargs["_ant0_persona_os"] = persona_platform_of(fp.get("platform"), fp.get("fingerprint_profile"))  # picks the Linux font template
     # --ant0-launch=<ticket>: the caller's, one fetched for an explicit binary, or the runtime
     # result for automatic discovery. Runtime pins are private and released by the immediate
     # launch/serve spawn path, so _prepare's public six-tuple shape stays stable.
@@ -346,6 +351,16 @@ def _prepare(kwargs):
     try:
         exe = runtime_launch.executable
         _guard(exe)
+        if gpu_default_applied:
+            resolved_engine = (getattr(runtime_launch, "engine_version", None)
+                               or installed_engine_version(exe, allow_dev=True))
+            if engine_has_gpu_canvas_fixes(resolved_engine):
+                emit_software_gpu_warning(quiet)
+            else:
+                # An engine older than ant0.8 cannot honour it; do not warn about a setting the user never set.
+                fp.pop("gpu_string_spoof", None)
+                if "--disable-gpu-string-spoof" in args:
+                    args.remove("--disable-gpu-string-spoof")
         if persona_v4:
             # Schema 4 personas travel in a private file inside the profile directory, and only to an
             # engine that advertises the format (sdk.persona_requires_engine otherwise).
@@ -397,6 +412,11 @@ def _prepare(kwargs):
         _release_runtime_pin(runtime_launch.release)
         cleanup_persona_temp_dir(kwargs.pop("_ant0_persona_tmp", None))
         raise
+
+
+def _take_persona_os(pw_kwargs):
+    """Remove and return the persona OS ``_prepare`` recorded for the font wiring (None without a persona)."""
+    return pw_kwargs.pop("_ant0_persona_os", None)
 
 
 def _take_persona_tmp(pw_kwargs):
@@ -607,10 +627,11 @@ def _launch_incognito(**kwargs):
     # seed reflects the merged/effective fingerprint (profile-aware) -> stable motor persona
     exe, args, pw_kwargs, humanize, show_cursor, seed = _prepare(kwargs)
     native_identity, dpr, font_pack, runtime_release = _take_internal(pw_kwargs)
+    persona_os = _take_persona_os(pw_kwargs)
     persona_tmp = _take_persona_tmp(pw_kwargs)
     try:
-        apply_font_env(exe, pw_kwargs, font_pack)  # Linux: FONTCONFIG_FILE -> real font pack (or clones)
-        apply_shader_dialect(shader_dialect, pw_kwargs)  # after fonts: that helper rebuilds the env
+        apply_font_env(exe, pw_kwargs, font_pack, persona_os)  # Linux: FONTCONFIG_FILE -> real font pack (or clones)
+        apply_shader_dialect(shader_dialect, pw_kwargs, quiet=quiet)  # after fonts: that helper rebuilds the env
         headed = _headed_no_viewport(pw_kwargs)  # launch() takes no viewport kwarg -> wrap new_page/context
         # Headless: screen.* has to be overridden alongside the viewport or the window reports
         # outer > screen (see _geometry). Also a context option, so it rides on new_page/new_context.
@@ -668,10 +689,11 @@ def launch_persistent_context(user_data_dir, **kwargs):
     # seed reflects the merged/effective fingerprint (profile-aware) -> stable motor persona
     exe, args, pw_kwargs, humanize, show_cursor, seed = _prepare(kwargs)
     native_identity, dpr, font_pack, runtime_release = _take_internal(pw_kwargs)
+    persona_os = _take_persona_os(pw_kwargs)
     persona_tmp = _take_persona_tmp(pw_kwargs)  # only for user_data_dir="" (no directory of its own)
     try:
-        apply_font_env(exe, pw_kwargs, font_pack)  # Linux: FONTCONFIG_FILE -> real font pack (or clones)
-        apply_shader_dialect(shader_dialect, pw_kwargs)  # after fonts: that helper rebuilds the env
+        apply_font_env(exe, pw_kwargs, font_pack, persona_os)  # Linux: FONTCONFIG_FILE -> real font pack (or clones)
+        apply_shader_dialect(shader_dialect, pw_kwargs, quiet=quiet)  # after fonts: that helper rebuilds the env
         geom = None
         headed = _headed_no_viewport(pw_kwargs)
         if headed:  # no_viewport IS a valid persistent-context option

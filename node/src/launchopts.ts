@@ -607,6 +607,23 @@ export const FIRST_RUN_HYGIENE_ARGS = [
   "--disable-search-engine-choice-screen",
 ] as const;
 
+/** Switch for a HEADFUL direct launch (`serve()` / `launchPlan()`).
+ *
+ * Chromium reports a window that another native window fully covers (occluded) to its page as
+ * `visibilityState = "hidden"`, like a background tab, so with several visible browsers open every
+ * one but the top one looks hidden to a driver that checks it. Playwright's `launch()` adds this
+ * switch itself; a direct spawn gets none of that. A background tab in the same window and a
+ * minimized window stay hidden; a page cannot observe the switch. */
+export const HEADFUL_ARGS = ["--disable-backgrounding-occluded-windows"] as const;
+
+/** `HEADFUL_ARGS` for a headful direct launch, minus any switch `existing` (the caller's and the
+ * SDK's own engine args) already carries, so it is never doubled. Empty for headless. */
+export function headfulArgs(headless: boolean, existing: readonly string[]): string[] {
+  if (headless) return [];
+  const have = new Set(existing.map((a) => String(a).split("=", 1)[0]));
+  return HEADFUL_ARGS.filter((a) => !have.has(a.split("=", 1)[0]));
+}
+
 /** True when `args` carries a positional (non-switch) argument, which Chromium opens as a URL.
  * Everything after a literal `--` is positional by Chromium's command-line rules. */
 export function hasUrlPositional(args: readonly string[]): boolean {

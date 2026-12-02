@@ -13,14 +13,14 @@ describe("withShaderDialect", () => {
     expect(withShaderDialect(undefined, base)).toBe(base);
   });
 
-  it("sets the variable for hlsl", () => {
-    const env = withShaderDialect("hlsl", {})!;
-    expect(env[SHADER_DIALECT_ENV]).toBe("hlsl");
+  it("does not set the variable for hlsl (the engine has no implementation)", () => {
+    const env = withShaderDialect("hlsl", {}, true)!;
+    expect(env[SHADER_DIALECT_ENV]).toBeUndefined();
   });
 
   it("normalises the value", () => {
-    const env = withShaderDialect("  HLSL  ", {})!;
-    expect(env[SHADER_DIALECT_ENV]).toBe("hlsl");
+    const env = withShaderDialect("  HLSL  ", {}, true)!;
+    expect(env[SHADER_DIALECT_ENV]).toBeUndefined();
   });
 
   it("rejects an unknown dialect", () => {
@@ -30,21 +30,8 @@ describe("withShaderDialect", () => {
   });
 
   it("keeps what the font wiring already put in the env", () => {
-    const env = withShaderDialect("hlsl", { FONTCONFIG_FILE: "/tmp/fonts.conf" })!;
+    const env = withShaderDialect("hlsl", { FONTCONFIG_FILE: "/tmp/fonts.conf" }, true)!;
     expect(env.FONTCONFIG_FILE).toBe("/tmp/fonts.conf");
-    expect(env[SHADER_DIALECT_ENV]).toBe("hlsl");
-  });
-
-  it("carries process.env when there is no base env", () => {
-    // Playwright REPLACES the child env when env is set, so the parent environment has to come
-    // along or the browser loses PATH.
-    process.env.ANT0_TEST_MARKER = "1";
-    try {
-      const env = withShaderDialect("hlsl", undefined)!;
-      expect(env.ANT0_TEST_MARKER).toBe("1");
-    } finally {
-      delete process.env.ANT0_TEST_MARKER;
-    }
   });
 
   it("uses the variable name the engine reads", () => {

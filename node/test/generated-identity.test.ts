@@ -56,13 +56,13 @@ describe("model-backed synthetic identity", () => {
   it("resolves synthetic identity from modelDirectory", () => {
     const identities = temp();
     const resolved = resolveIdentity({
-      mode: "synthetic", key: "acct",
+      mode: "synthetic", key: "acct", os: "windows",
       modelDirectory: modelDir(), identityDirectory: identities,
     });
     expect(resolved.mode).toBe("synthetic");
     expect(resolved.fingerprintProfile?.compatibility.browser_major).toBe(CHROMIUM_MAJOR);
     const again = resolveIdentity({
-      mode: "synthetic", key: "acct",
+      mode: "synthetic", key: "acct", os: "windows",
       modelDirectory: modelDir(), identityDirectory: identities,
     });
     expect(again.fingerprintProfile).toEqual(resolved.fingerprintProfile);
@@ -73,7 +73,7 @@ describe("model-backed synthetic identity", () => {
     process.env.ANT0_BROWSER_MODEL_SOURCE = modelDir();
     try {
       const resolved = resolveIdentity({
-        mode: "synthetic", key: "env-acct", identityDirectory: temp(),
+        mode: "synthetic", key: "env-acct", os: "windows", identityDirectory: temp(),
       });
       expect(resolved.fingerprintProfile?.metadata.generator?.model_version)
         .toBe("population-model-fixture-1");
@@ -85,7 +85,7 @@ describe("model-backed synthetic identity", () => {
 
   it("prefers modelDirectory over templateDirectory", () => {
     const resolved = resolveIdentity({
-      mode: "synthetic", key: "prec",
+      mode: "synthetic", key: "prec", os: "windows",
       modelDirectory: modelDir(),
       templateDirectory: join(temp(), "does-not-exist"),
       identityDirectory: temp(),

@@ -80,7 +80,7 @@ describe("launchPlan: caller env", () => {
     const p = await plan({ env: { ANT0_PARITY_NEW: "2" }, shaderDialect: "hlsl" });
     await p.spawn!();
     expect(spawned[0].env.ANT0_PARITY_NEW).toBe("2");
-    expect(spawned[0].env.ANT0_BROWSER_SHADER_DIALECT).toBe("hlsl");
+    expect(spawned[0].env.ANT0_BROWSER_SHADER_DIALECT).toBeUndefined(); // hlsl has no engine implementation: not set
   });
 });
 
@@ -90,10 +90,10 @@ describe("launchPlan: env removal survives the shader dialect", () => {
     try {
       const p = await plan({ env: { ANT0_PARITY_GONE: undefined }, shaderDialect: "hlsl" });
       expect("ANT0_PARITY_GONE" in p.env).toBe(false);
-      expect(p.env.ANT0_BROWSER_SHADER_DIALECT).toBe("hlsl");
+      expect(p.env.ANT0_BROWSER_SHADER_DIALECT).toBeUndefined(); // hlsl has no engine implementation: not set
       await p.spawn!();
       expect(spawned[0].env.ANT0_PARITY_GONE).toBeUndefined();
-      expect(spawned[0].env.ANT0_BROWSER_SHADER_DIALECT).toBe("hlsl");
+      expect(spawned[0].env.ANT0_BROWSER_SHADER_DIALECT).toBeUndefined(); // hlsl has no engine implementation: not set
     } finally { delete process.env.ANT0_PARITY_GONE; }
   });
 });
@@ -171,6 +171,33 @@ describe("launchPlan: proxy bypass", () => {
     expect((await plan({})).args.some((a) => a.startsWith("--proxy-bypass-list"))).toBe(false);
     expect(proxyBypassArgs({ bypass: "a.com" })).toEqual([]);
     expect(proxyBypassArgs({ server: "http://p:1", bypass: " , " })).toEqual([]);
+  });
+});
+
+describe("launchPlan: headful occluded-windows switch", () => {
+  const SW = "--disable-backgrounding-occluded-windows";
+  const count = (args: string[]) => args.filter((a) => a === SW).length;
+  it("headful adds it once, headless does not", async () => {
+    expect(count((await plan({ headless: false })).args)).toBe(1);
+    expect(count((await plan({ headless: true })).args)).toBe(0);
+  });
+  it("is not doubled when the caller passes it, and a caller's other args are untouched", async () => {
+    const p = await plan({ headless: false, args: [SW, "--window-size=800,600"] });
+    expect(count(p.args)).toBe(1);
+    expect(p.args).toContain("--window-size=800,600");
+  });
+  it("the headful and headless lists differ by exactly that switch and --headless=new", async () => {
+    const full = (await plan({ headless: false, userDataDir: "/tmp/x", port: 9333 })).args;
+    const less = (await plan({ headless: true, userDataDir: "/tmp/x", port: 9333 })).args;
+    expect(full.filter((a) => !less.includes(a))).toEqual([SW]);
+    expect(less.filter((a) => !full.includes(a))).toEqual(["--headless=new"]);
+  });
+  it("headfulArgs: pure helper", async () => {
+    const { headfulArgs, HEADFUL_ARGS } = await import("../src/launchopts.js");
+    expect(HEADFUL_ARGS).toEqual([SW]);
+    expect(headfulArgs(false, [])).toEqual([SW]);
+    expect(headfulArgs(true, [])).toEqual([]);
+    expect(headfulArgs(false, ["--a", SW])).toEqual([]);
   });
 });
 

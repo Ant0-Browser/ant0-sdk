@@ -7,32 +7,27 @@ each other. ``shader_dialect="hlsl"`` makes the engine re-translate the shader t
 query alone -- rendering is untouched, and the result is byte-identical to what the Windows build
 reports.
 
-OFF unless asked for. The re-translation is a different code path from the one that rendered, so a
-shader the Vulkan backend accepts but the HLSL translator rejects falls back to the honest SPIR-V
-for that shader. It is for callers who actually hit this check, not a default.
-
-Delivered as an environment variable because the code lives in the GPU process, which does not
-receive the fingerprint switches.
-
-Requires an engine built with the option; older binaries ignore the variable.
+NO EFFECT ON ENGINE ant0.14: no engine release implements ``ANT0_BROWSER_SHADER_DIALECT`` yet, so the
+SDK accepts ``"hlsl"``, prints a warning that it does nothing, and does not set the variable. The
+reported shader dialect stays the honest backend's. An unknown value still raises.
 """
 
 import os
+import sys
 from ._errors import SdkValueError
 
 ENV_VAR = "ANT0_BROWSER_SHADER_DIALECT"
 _VALID = ("hlsl",)
+NO_EFFECT_CODE = "shader-dialect-no-effect"
+NO_EFFECT_MESSAGE = (
+    'shader_dialect "hlsl" has no effect on this engine (ant0.14 does not implement it), so the shader '
+    "dialect the page reads stays the real backend's. The option is accepted and ignored.")
 
 
-def apply_shader_dialect(value, pw_kwargs):
-    """Merge ``ANT0_BROWSER_SHADER_DIALECT`` into ``pw_kwargs['env']``.
-
-    No-op when ``value`` is falsy, so the default launch env is left untouched. Playwright replaces
-    the child env when ``env`` is set, so ``os.environ`` is the base when nothing has built the env
-    yet.
-
-    Call this AFTER ``apply_font_env``: that one rebuilds the dict from ``os.environ`` and would
-    drop this variable if it ran second.
+def apply_shader_dialect(value, pw_kwargs, quiet=False):
+    """Validate ``shader_dialect``. ``"hlsl"`` is accepted but the engine has no implementation, so
+    ``ANT0_BROWSER_SHADER_DIALECT`` is NOT set and ``pw_kwargs`` is left untouched; a warning is printed
+    unless ``quiet`` or ANT0_BROWSER_NO_WARN. No-op when ``value`` is falsy. Raises on an unknown value.
     """
     if not value:
         return
@@ -40,6 +35,5 @@ def apply_shader_dialect(value, pw_kwargs):
     if dialect not in _VALID:
         raise SdkValueError("sdk.shader_dialect_invalid", 
             "shader_dialect must be one of %s (got %r)" % (", ".join(_VALID), value))
-    merged = dict(pw_kwargs.get("env") or os.environ)
-    merged[ENV_VAR] = dialect
-    pw_kwargs["env"] = merged
+    if not quiet and not os.environ.get("ANT0_BROWSER_NO_WARN"):
+        print("ant0browser: warning: [%s] %s" % (NO_EFFECT_CODE, NO_EFFECT_MESSAGE), file=sys.stderr, flush=True)

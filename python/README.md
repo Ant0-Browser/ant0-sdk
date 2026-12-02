@@ -18,15 +18,15 @@ Direct SDK launches require all of the following:
 2. Complete sign-in in the Ant0 application; its local `ant0d` daemon uses that signed-in, licensed state to provide launch tickets.
 3. Set `ANT0_BROWSER_BINARY` to the absolute path of that installation's engine executable before starting Python.
 
-The SDK checks that the executable is an Ant0 build; stock Chrome or Chromium is not a substitute. SDK package version `0.2.2` and the installed engine release version are independent.
+The SDK checks that the executable is an Ant0 build; stock Chrome or Chromium is not a substitute. SDK package version `0.2.3b2` and the installed engine release version are independent.
 
 ## Install
 
 ```bash
-python -m pip install ant0-browser==0.2.2
+python -m pip install ant0-browser==0.2.3b2
 ```
 
-0.2.2 is the current release. A plain `pip install ant0-browser` installs it too.
+This is a pre-release: pip only selects it when you pin the version as above. A plain `pip install ant0-browser` keeps installing the current stable release, 0.2.2, until a stable 0.2.3 ships. (`pip install --pre ant0-browser` is not the same as the pin: it installs the newest pre-release available at that time and also allows pre-releases of dependencies.)
 
 Package metadata declares Python 3.9 or newer. See the qualification table below for tested environments. Do not run `playwright install`: the SDK uses the separately installed Ant0 engine, not Playwright's stock browser downloads.
 
@@ -96,7 +96,7 @@ Optional `overrides={"network": {"rtt": ..., "downlink": ..., "effective_type": 
 
 ## Screen scale and the window
 
-When the SDK knows the persona's device pixel ratio (an explicit `device_pixel_ratio`, `light_stealth`, or a v2 profile's `display.device_pixel_ratio`) it adds `--force-device-scale-factor=<ratio>`, so the page sees the persona's scale on a Linux host too. A Playwright `viewport` alone emulates scale 1, so the SDK adds the matching `device_scale_factor` unless you set your own. A headed window is kept on the real display: its size is clamped to the display divided by the scale. The display is read from `ANT0_DISPLAY_SIZE=WIDTHxHEIGHT` or, on Linux, `xrandr`/`xdpyinfo`; Windows and macOS are not detected, so pass your own window size there (your `--window-size`, `--start-maximized`, `--start-fullscreen` or `--kiosk` always wins). A persona the engine picks by itself, and a native identity, get no flag.
+When the SDK knows the persona's device pixel ratio (an explicit `device_pixel_ratio`, `light_profile`, or a v2 profile's `display.device_pixel_ratio`) it adds `--force-device-scale-factor=<ratio>`, so the page sees the persona's scale on a Linux host too. A Playwright `viewport` alone emulates scale 1, so the SDK adds the matching `device_scale_factor` unless you set your own. A headed window is kept on the real display: its size is clamped to the display divided by the scale. The display is read from `ANT0_DISPLAY_SIZE=WIDTHxHEIGHT` or, on Linux, `xrandr`/`xdpyinfo`; Windows and macOS are not detected, so pass your own window size there (your `--window-size`, `--start-maximized`, `--start-fullscreen` or `--kiosk` always wins). A persona the engine picks by itself, and a native identity, get no flag.
 
 ## Playwright calls that do not work on Ant0
 

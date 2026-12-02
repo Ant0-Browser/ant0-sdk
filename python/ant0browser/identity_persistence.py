@@ -16,6 +16,7 @@ from ._canvas import is_canvas_noise_key, new_canvas_noise_key
 from .persona_profile import validate_persona_profile
 from .persona_profile_v4 import validate_persona_profile_v4
 from .population_model import generate_persona_profile
+from .linux_population import generate_linux_persona
 from .template_selection import PersonaTemplate, _select_persona_template_entry
 
 
@@ -36,6 +37,8 @@ _ALGORITHM_V3 = re.compile(r"ant0/persona-generate/[A-Za-z0-9][A-Za-z0-9._-]{0,6
 #: older releases require the exact v1/v2 field set, and these files travel to them in sync bundles.
 #: Without a stored key, ``canvas_noise_key_for`` derives one from the identity key.
 _CANVAS_KEY_FIELD = "canvas_noise_key"
+#: Wrapper algorithm of a generated Linux persona (the provenance algorithm is ant0/persona-generate-linux/v1).
+LINUX_WRAPPER_ALGORITHM = "ant0/persona-generate/linux-v1"
 _SAFE_TEMPLATE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _RFC3339 = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"
@@ -374,11 +377,29 @@ def create_or_load_issued_identity(
     return copy.deepcopy(_load_path(path))
 
 
+def create_or_load_generated_linux_identity(
+    identity_key: str,
+    identity_dir: Optional[os.PathLike] = None,
+) -> PersistedIdentity:
+    """Load an authoritative identity or generate and persist a new offline Linux persona (schema 4,
+    wrapper v3 with a fresh random canvas noise key). An existing file for the key, of any OS, is
+    returned unchanged: it is never regenerated or converted."""
+    _key_bytes(identity_key)
+    directory = Path(identity_dir) if identity_dir is not None else resolve_identity_directory()
+    device_key = load_or_create_device_key(directory)
+    path = directory / identity_filename(identity_key, device_key)
+    if path.exists():
+        return copy.deepcopy(_load_path(path))
+    profile = generate_linux_persona(identity_key, device_key.hex())
+    return create_or_load_issued_identity(
+        identity_key, profile, LINUX_WRAPPER_ALGORITHM, profile["provenance"]["model"]["version"], identity_dir)
+
+
 __all__ = [
     "IDENTITY_WRAPPER_VERSION", "GENERATED_IDENTITY_WRAPPER_VERSION", "TEMPLATE_SELECTION_ALGORITHM",
     "GENERATE_ALGORITHM", "PersistedIdentity", "IdentityPersistenceError",
     "resolve_identity_directory", "identity_filename", "load_or_create_device_key",
     "validate_persisted_identity", "load_persisted_identity", "create_or_load_identity",
-    "create_or_load_generated_identity",
+    "create_or_load_generated_identity", "create_or_load_generated_linux_identity", "LINUX_WRAPPER_ALGORITHM",
     "create_or_load_issued_identity", "ISSUED_IDENTITY_WRAPPER_VERSION",
 ]

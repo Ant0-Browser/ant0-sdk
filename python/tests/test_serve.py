@@ -287,3 +287,32 @@ def test_exit_hook_sigkill_stops_a_child_that_rewrites_its_dir_on_sigterm(tmp_pa
     import time
     time.sleep(0.5)
     assert not os.path.exists(d), r.stderr
+
+
+# Playwright's launch() passes --disable-backgrounding-occluded-windows; a headful direct spawn must
+# too, or a window another window covers reads document.visibilityState == "hidden".
+_SW = "--disable-backgrounding-occluded-windows"
+
+
+def test_cdp_args_headful_adds_the_occluded_windows_switch_once_headless_does_not():
+    ods = "*"
+    headful = _cdp_args(9222, "127.0.0.1", ods, "/tmp/udd", False, None, [])
+    headless = _cdp_args(9222, "127.0.0.1", ods, "/tmp/udd", True, None, [])
+    assert headful.count(_SW) == 1
+    assert _SW not in headless
+    # The two lists differ by exactly that switch and --headless=new.
+    assert [a for a in headful if a not in headless] == [_SW]
+    assert [a for a in headless if a not in headful] == ["--headless=new"]
+
+
+def test_cdp_args_headful_does_not_double_a_switch_the_caller_passed():
+    cdp = _cdp_args(9222, "127.0.0.1", "*", "/tmp/udd", False, None, [_SW, "--window-size=800,600"])
+    assert cdp.count(_SW) == 0  # the caller's own copy (in engine_args) is the one that stays
+
+
+def test_headful_args_helper():
+    from ant0browser._launchopts import HEADFUL_ARGS, headful_args
+    assert list(HEADFUL_ARGS) == [_SW]
+    assert headful_args(False, []) == [_SW]
+    assert headful_args(True, []) == []
+    assert headful_args(False, ["--a", _SW]) == []

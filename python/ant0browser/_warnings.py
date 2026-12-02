@@ -12,6 +12,7 @@ is a pure function (no I/O) so it is trivially unit-testable.
 
 import os
 import re
+import subprocess
 import sys
 from .chromium_version import CHROMIUM_MAJOR
 from ._launchopts import _parse_engine_version
@@ -82,7 +83,7 @@ def gpu_host_missing_for(fp, identity_mode, host_platform=None, dri_dir="/dev/dr
     host = host_platform or sys.platform
     if identity_mode not in ("captured", "synthetic") or not host.startswith("linux"):
         return None
-    if fp.get("disable_gpu_fingerprint"):
+    if fp.get("disable_gpu_fingerprint") or fp.get("gpu_string_spoof") is False:
         return None
     gr = str(fp.get("gpu_renderer") or "").lower()
     if any(m in gr for m in _SOFTWARE_GPU):
@@ -90,6 +91,105 @@ def gpu_host_missing_for(fp, identity_mode, host_platform=None, dri_dir="/dev/dr
     if linux_host_has_gpu(dri_dir):
         return None
     return identity_mode
+
+
+#: Adapter names that mean software rendering on Windows: "Microsoft Basic Render Driver" (the ANGLE
+#: string seen on the W1 VM) and "Microsoft Basic Display Adapter" (the OS fallback display driver). A
+#: hypervisor's own virtual adapter is not judged software.
+_WINDOWS_SOFTWARE_ADAPTERS = ("microsoft basic", "swiftshader", "software adapter")
+_windows_adapters_cache = None
+
+
+def windows_video_adapter_names():
+    """Names of the video adapters on this Windows host (PowerShell Win32_VideoController), probed once
+    per process with a 5 s limit. An empty list means "could not tell". Never raises."""
+    global _windows_adapters_cache
+    if _windows_adapters_cache is not None:
+        return _windows_adapters_cache
+    names = []
+    try:
+        out = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+             "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }"],
+            capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        names = [line.strip() for line in out.splitlines() if line.strip()]
+    except Exception:
+        pass  # unknown stays "not software"
+    _windows_adapters_cache = names
+    return names
+
+
+def reset_windows_adapter_cache():
+    """Test hook: forget the cached Windows adapter list."""
+    global _windows_adapters_cache
+    _windows_adapters_cache = None
+
+
+def host_gpu_is_software(host_platform=None, dri_dir="/dev/dri", windows_adapters=None):
+    """True when this host renders on a software adapter. Linux: no DRM device under /dev/dri (the same
+    signal as :func:`linux_host_has_gpu`). Windows: every adapter Win32_VideoController reports is a
+    Microsoft Basic adapter. Other hosts and any unknown answer are False. Does I/O; ``windows_adapters``
+    (a callable returning names) injects it."""
+    host = host_platform or sys.platform
+    if host.startswith("linux"):
+        return not linux_host_has_gpu(dri_dir)
+    if host.startswith("win"):
+        names = [n.lower() for n in (windows_adapters or windows_video_adapter_names)()]
+        return bool(names) and all(any(m in n for m in _WINDOWS_SOFTWARE_ADAPTERS) for n in names)
+    return False
+
+
+GPU_SOFTWARE_HOST_CODE = "gpu-software-host"
+GPU_SOFTWARE_HOST_MESSAGE = (
+    "this host has no hardware GPU (a software adapter renders WebGL), so gpu_string_spoof is switched "
+    "off for this launch: the persona's GPU strings would sit next to software-tier capabilities, which "
+    "check pages read as a contradiction. The browser reports this host's real WebGL vendor/renderer. "
+    "Pass overrides gpu_string_spoof (True or False) to choose yourself.")
+
+
+_NO_ENGINE = object()
+
+
+def apply_software_gpu_default(fp, identity_mode, quiet=False, host_platform=None, dri_dir="/dev/dri",
+                               windows_adapters=None, engine_version=_NO_ENGINE):
+    """On a software-adapter host, default ``gpu_string_spoof`` to False for a captured or synthetic
+    identity (a native identity spoofs no GPU) unless the caller set it or asked for the whole GPU real.
+    Mutates ``fp``; prints one warning. Call before the launch args are built. Returns True if applied."""
+    if identity_mode not in ("captured", "synthetic"):
+        return False
+    if fp.get("gpu_string_spoof") is not None or fp.get("disable_gpu_fingerprint"):
+        return False
+    # Before ant0.8 the engine cannot honour a GPU-string-only switch-off, so the automatic default would
+    # only trigger a follow-on warning about a setting the user never set (an explicit value is untouched).
+    if engine_version is not _NO_ENGINE and not engine_has_gpu_canvas_fixes(engine_version):
+        return False
+    if not host_gpu_is_software(host_platform, dri_dir, windows_adapters):
+        return False
+    fp["gpu_string_spoof"] = False
+    emit_software_gpu_warning(quiet)
+    return True
+
+
+def emit_software_gpu_warning(quiet=False):
+    if not quiet and not os.environ.get("ANT0_BROWSER_NO_WARN"):
+        print("ant0browser: warning: [%s] %s" % (GPU_SOFTWARE_HOST_CODE, GPU_SOFTWARE_HOST_MESSAGE),
+              file=sys.stderr, flush=True)
+
+
+#: Code of the warning for an identity whose OS differs from the host's (same in the Node SDK).
+CROSS_OS_IDENTITY_CODE = "cross-os-identity"
+
+
+def _persona_os_family(profile):
+    """The OS a persona names: identity.os.family (schema 4) or compatibility.os_family (schema 2)."""
+    if not isinstance(profile, dict):
+        return None
+    section = profile.get("identity") if profile.get("schema_version") == 4 else profile.get("compatibility")
+    if not isinstance(section, dict):
+        return None
+    os_name = (section.get("os") or {}).get("family") if profile.get("schema_version") == 4 else section.get("os_family")
+    return os_name.strip().lower() if isinstance(os_name, str) and os_name.strip() else None
 
 
 def _gpu_incoherent(renderer, platform):
@@ -154,6 +254,13 @@ def coherence_warnings(opts, host_platform=None, build_major=None, engine_versio
              "fonts/metrics - font, canvas and font-list hashes will be host-native and won't match a "
              "real %s Chrome. Use a fingerprint_profile captured on %s, or set platform=%r."
              % (platform, fam, platform, platform, fam))
+    persona_os = _persona_os_family(profile)
+    if persona_os and fam and persona_os != fam:
+        warn(CROSS_OS_IDENTITY_CODE,
+             "this identity claims %s, but this host is %s. This host's text rendering (fonts and glyph "
+             "metrics) can't follow the claimed OS, and some check pages report that mismatch as "
+             "tampering. The launch is not refused; use an identity of the host's OS (%s) for the "
+             "cleanest result." % (persona_os, fam, fam))
     if gpu_r and platform:
         why = _gpu_incoherent(gpu_r, platform)
         if why:
@@ -351,3 +458,15 @@ def emit_persona_notices(notices, quiet=False):
         return
     for n in notices:
         print("ant0browser: warning: [%s] %s" % (n["code"], n["message"]), file=sys.stderr, flush=True)
+
+
+#: Codes of the generated-identity OS warnings (same in the Node SDK).
+GENERATED_OS_WINDOWS_CODE = "generated-os-windows"
+IDENTITY_OS_IGNORED_CODE = "identity-os-ignored"
+
+
+def warn_identity_os(code, message, quiet=False):
+    """Print an identity OS warning to stderr unless quiet or ANT0_BROWSER_NO_WARN."""
+    if quiet or os.environ.get("ANT0_BROWSER_NO_WARN"):
+        return
+    print(f"ant0browser: warning: [{code}] {message}", file=sys.stderr, flush=True)

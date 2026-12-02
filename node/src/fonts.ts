@@ -46,10 +46,14 @@ function packConf(packDir: string, clonesDir: string, cacheDir: string): string 
 
 /** Returns `{ FONTCONFIG_FILE }` on Linux — pack mode when `packDir` is given (real fonts), else
  *  clone mode from the bundled template. `{}` when there is nothing to wire. */
-export function linuxFontEnv(exePath: string, packDir?: string): Record<string, string> {
+export function linuxFontEnv(exePath: string, packDir?: string, personaOs?: string): Record<string, string> {
   if (process.platform !== "linux") return {};
   const clonesDir = join(dirname(exePath), "fonts");
-  const template = join(clonesDir, "fonts.conf.template");
+  // Clone mode for a Linux persona uses the Linux-family template (own generated file, so Windows and
+  // Linux launches sharing one install do not clobber each other); an engine without it keeps the default.
+  const linuxTemplate = join(clonesDir, "fonts.conf.linux.template");
+  const wantLinux = personaOs?.trim().toLowerCase() === "linux" && existsSync(linuxTemplate);
+  const template = wantLinux ? linuxTemplate : join(clonesDir, "fonts.conf.template");
   try {
     const cacheDir = join(tmpdir(), "ant0-fc-cache");
     mkdirSync(cacheDir, { recursive: true });
@@ -62,7 +66,7 @@ export function linuxFontEnv(exePath: string, packDir?: string): Record<string, 
     const conf = readFileSync(template, "utf8")
       .split("@FONTS_DIR@").join(clonesDir)
       .split("@CACHE_DIR@").join(cacheDir);
-    const confPath = join(clonesDir, "fonts.generated.conf");
+    const confPath = join(clonesDir, wantLinux ? "fonts.generated.linux.conf" : "fonts.generated.conf");
     writeFileSync(confPath, conf);
     return { FONTCONFIG_FILE: confPath };
   } catch {
@@ -78,8 +82,8 @@ type EnvMap = { [key: string]: string | undefined };
  * the bundled-font FONTCONFIG_FILE, then any caller-supplied `env` (caller wins).
  * Returns `undefined` when there is nothing to add (preserve Playwright's default env).
  */
-export function fontLaunchEnv(exePath: string, userEnv?: EnvMap, packDir?: string): EnvMap | undefined {
-  const fontEnv = linuxFontEnv(exePath, packDir);
+export function fontLaunchEnv(exePath: string, userEnv?: EnvMap, packDir?: string, personaOs?: string): EnvMap | undefined {
+  const fontEnv = linuxFontEnv(exePath, packDir, personaOs);
   if (Object.keys(fontEnv).length === 0 && !userEnv) return undefined;
   return { ...process.env, ...fontEnv, ...(userEnv ?? {}) };
 }

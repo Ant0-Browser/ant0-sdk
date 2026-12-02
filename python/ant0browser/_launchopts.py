@@ -599,6 +599,24 @@ FIRST_RUN_HYGIENE_ARGS = (
 )
 
 
+#: Switch for a HEADFUL direct launch (``serve()``). Chromium reports a window that another native
+#: window fully covers (occluded) to its page as ``visibilityState = "hidden"``, like a background
+#: tab, so with several visible browsers open every one but the top one looks hidden to a driver
+#: that checks it. Playwright's ``launch()`` adds this switch itself; a direct spawn gets none of
+#: that. A background tab in the same window and a minimized window stay hidden; a page cannot
+#: observe the switch. Mirrors the Node SDK's ``HEADFUL_ARGS``.
+HEADFUL_ARGS = ("--disable-backgrounding-occluded-windows",)
+
+
+def headful_args(headless, existing):
+    """``HEADFUL_ARGS`` for a headful direct launch, minus any switch ``existing`` (the caller's and
+    the SDK's own engine args) already carries, so it is never doubled. Empty for headless."""
+    if headless:
+        return []
+    have = {str(a).split("=", 1)[0] for a in existing}
+    return [a for a in HEADFUL_ARGS if a.split("=", 1)[0] not in have]
+
+
 def has_url_positional(args):
     """True when ``args`` carries a positional (non-switch) argument, which Chromium opens as a
     URL. Everything after a literal ``--`` is positional by Chromium's command-line rules."""

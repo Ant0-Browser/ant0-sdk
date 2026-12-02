@@ -7,12 +7,93 @@ call is awaited and pacing uses asyncio.sleep. See _humanize.py for the rational
 
 import asyncio
 import random
+import time
 
-from ._humanize import CURSOR_OVERLAY, _rand
-from ._motion import make_persona, plan_move, drag_dwell, click_hold, key_dwell, click_point, plan_ambient
+from ._humanize import CURSOR_OVERLAY, FRAME_MS, PlayClock, _rand
+from ._motion import (
+    make_persona, persona_rng, live_rng, plan_move, drag_dwell, click_hold, key_dwell, click_point, plan_ambient,
+    gauss_from, plan_wheel, plan_typing,
+)
 
 
-async def attach_humanize(browser, page, humanize=False, show_cursor=False, seed=None):
+async def _real_sleep(ms):
+    await asyncio.sleep(ms / 1000.0)
+
+
+REAL_CLOCK = PlayClock(lambda: time.perf_counter() * 1000.0, _real_sleep)
+
+
+async def play_steps(steps, move, clock=REAL_CLOCK):
+    """Async mirror of _humanize.play_steps (wall-clock playback; ``move`` and ``clock.sleep`` are
+    awaited). A sample already in the past is skipped, the LAST one is always delivered, and we sleep
+    only when ahead of the plan. ``move(step)`` raising aborts. Returns the samples delivered."""
+    if not steps:
+        return 0
+    due = []
+    acc = 0.0
+    for st_ in steps:
+        due.append(acc)
+        acc += st_[2]
+    t0 = clock.now()
+    i = 0
+    sent = 0
+    n = len(steps)
+    last_at = float("-inf")
+    while i < n:
+        # never dispatch sooner than one frame after the previous dispatch, nor before it is due
+        wait = max(t0 + due[i], last_at + FRAME_MS) - clock.now()
+        if wait > 0:
+            await clock.sleep(wait)
+        el = clock.now() - t0
+        while i < n - 1 and due[i + 1] <= el:   # several due inside one frame: send only the latest
+            i += 1
+        last_at = clock.now()
+        try:
+            await move(steps[i])
+        except Exception:  # noqa: BLE001
+            return sent
+        sent += 1
+        i += 1
+    tail = steps[-1][2]
+    if tail > 0:
+        await clock.sleep(tail)
+    return sent
+
+
+async def play_typing(events, down, up, type_, clock=REAL_CLOCK):
+    """Async mirror of _humanize.play_typing: Shift and key down/up on the wall clock, type() fallback
+    for a key with no layout mapping, and every key still down is released on exit."""
+    t0 = clock.now()
+    held = set()
+    try:
+        for e in events:
+            wait = t0 + e.at - clock.now()
+            if wait > 1:
+                await clock.sleep(wait)
+            if e.kind == "down":
+                try:
+                    await down(e.key)
+                    held.add(e.key)
+                except Exception:  # noqa: BLE001
+                    try:
+                        await type_(e.key)
+                    except Exception:  # noqa: BLE001
+                        pass
+            elif e.key in held:
+                held.discard(e.key)
+                try:
+                    await up(e.key)
+                except Exception:  # noqa: BLE001
+                    pass
+    finally:
+        for k in list(held):
+            try:
+                await up(k)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+async def attach_humanize(browser, page, humanize=False, show_cursor=False, seed=None, rng=None):
     """Wrap one page's input methods + (optionally) inject the cursor overlay (async).
 
     ``seed`` (the fingerprint seed) selects a stable per-identity motor persona; unset ⇒ random."""
@@ -33,6 +114,9 @@ async def attach_humanize(browser, page, humanize=False, show_cursor=False, seed
     # so behavior is stable within a session and unlinkable across seeds. Stored on the page.
     persona = make_persona(seed)
     page._ant0browser_persona = persona
+    # LIVE unseeded stream (see _humanize.py); ``rng`` is a test hook.
+    prng = rng if rng is not None else live_rng()
+    page._ant0browser_rng = prng
 
     # Tracked cursor position so each move continues from where the last ended (seed off (0,0)).
     # "placed" is whether the REAL pointer has moved on this page yet: until it has, the browser's
@@ -53,17 +137,14 @@ async def attach_humanize(browser, page, humanize=False, show_cursor=False, seed
     async def _dispatch(steps):
         """Walk a planned trajectory (list of (x, y, sleep_ms)) via native trusted mouse.move +
         off-protocol asyncio.sleep. Native input carries button state (held-button drag works)."""
-        for sx, sy, sl in steps:
-            try:
-                await native_move(sx, sy)
-            except Exception:  # noqa: BLE001
-                break
+        async def _mv(s_):
+            await native_move(s_[0], s_[1])
             st["placed"] = True
-            await asyncio.sleep(sl / 1000.0)
+        await play_steps(steps, _mv)
 
     async def _glide(x, y, settle=False, target_w=24):
         # minimum-jerk sum-of-submovements path with colored noise + Fitts duration (_motion.plan_move)
-        await _dispatch(plan_move(st["pos"], (x, y), persona, target_w=target_w, settle=settle))
+        await _dispatch(plan_move(st["pos"], (x, y), persona, target_w=target_w, settle=settle, rng=prng))
         st["pos"] = (x, y)
 
     # Engine-assisted trajectory routing: send point-to-point moves/clicks through
@@ -156,7 +237,7 @@ async def attach_humanize(browser, page, humanize=False, show_cursor=False, seed
         await _glide(x, y)
         await asyncio.sleep(_rand(40, 130) / 1000.0)
         try:
-            await native_click(x, y, delay=click_hold(persona))  # mousedown->mouseup HOLD (~60-150ms)
+            await native_click(x, y, delay=click_hold(persona, prng))  # mousedown->mouseup HOLD (~60-150ms)
         except Exception:  # noqa: BLE001
             pass
 
@@ -168,7 +249,7 @@ async def attach_humanize(browser, page, humanize=False, show_cursor=False, seed
         """Opt-in ambient / pre-challenge cursor entropy before the first goal action. await page.ambient_motion(ms)."""
         try:
             vp = page.viewport_size or {"width": 1280, "height": 800}
-            steps = plan_ambient(st["pos"], {"width": vp["width"], "height": vp["height"]}, persona, ms)
+            steps = plan_ambient(st["pos"], {"width": vp["width"], "height": vp["height"]}, persona, ms, prng)
             await _dispatch(steps)
             if steps:
                 st["pos"] = (steps[-1][0], steps[-1][1])
@@ -234,31 +315,24 @@ async def attach_humanize(browser, page, humanize=False, show_cursor=False, seed
             pass
 
     async def hwheel(delta_x, delta_y):
+        # One native event per 100 px notch with log-normal gaps, remainder on the last (plan_wheel).
         await _wheel_anchor()
-        steps = max(5, min(24, round((abs(delta_x) + abs(delta_y)) / 60)))
-        px = py = 0
-        for i in range(1, steps + 1):
-            t = i / steps
-            f = 1 - (1 - t) ** 2.2            # ease-OUT inertia (fast flick -> slow settle)
-            nx, ny = round(delta_x * f), round(delta_y * f)
-            await native_wheel(nx - px, ny - py)
-            px, py = nx, ny
-            await asyncio.sleep(_rand(10, 38) / 1000.0)
-            if random.random() < 0.07:
-                await asyncio.sleep(_rand(40, 120) / 1000.0)
+        evs = plan_wheel(delta_x, delta_y, prng)
+        for i, ev in enumerate(evs):
+            await native_wheel(ev.dx, ev.dy)
+            if ev.sleep_ms > 0:
+                await asyncio.sleep(ev.sleep_ms / 1000.0)
             # A hand resting on the mouse does not hold it perfectly still through a long scroll, so
             # 20 wheel events sharing one identical clientX/clientY is a script signature. A couple
             # of px, so the scroll stays over the same element (and never while a button is down,
             # where a move is a drag leg).
-            if steps >= 10 and not st["held"] and random.random() < 0.06:
+            if len(evs) >= 10 and 1 < i < len(evs) - 1 and not st["held"] and prng() < 0.06:
                 try:
-                    dx, dy = random.gauss(0, 1.5), random.gauss(0, 1.2)
+                    dx, dy = gauss_from(prng) * 1.5, gauss_from(prng) * 1.2
                     await native_move(st["pos"][0] + dx, st["pos"][1] + dy)
                     st["pos"] = (st["pos"][0] + dx, st["pos"][1] + dy)
                 except Exception:  # noqa: BLE001
                     pass
-        if px != delta_x or py != delta_y:
-            await native_wheel(delta_x - px, delta_y - py)
 
     mouse.move, mouse.click, mouse.wheel = hmove, hclick, hwheel
     # down/up wrapped only to TRACK held state for hmove; the presses stay native.
@@ -290,7 +364,7 @@ async def attach_humanize(browser, page, humanize=False, show_cursor=False, seed
                 if not box2 or abs(box2["x"] - box["x"]) > 1 or abs(box2["y"] - box["y"]) > 1:
                     return await _native(selector, options)
                 box = box2
-                x, y = click_point(box, st["pos"], persona)
+                x, y = click_point(box, st["pos"], persona, prng)
                 try:
                     handle = await loc.element_handle()
                     if handle and await page.evaluate(
@@ -301,10 +375,10 @@ async def attach_humanize(browser, page, humanize=False, show_cursor=False, seed
                         return await _native(selector, options)
                 except Exception:  # noqa: BLE001
                     pass
-                await _glide(x, y)
+                await _glide(x, y, target_w=min(box["width"], box["height"]))
                 if not no_click:
                     await asyncio.sleep(_rand(40, 130) / 1000.0)
-                    await native_click(x, y, delay=click_hold(persona))
+                    await native_click(x, y, delay=click_hold(persona, prng))
                 return None
             except Exception:  # noqa: BLE001
                 return await _native(selector, options)
@@ -341,31 +415,24 @@ async def attach_humanize(browser, page, humanize=False, show_cursor=False, seed
         except Exception:  # noqa: BLE001
             pass
 
-    async def _emit_key(ch):
-        """One character with a human keydown->keyup DWELL (keyboard.press's delay = the hold)."""
-        try:
-            await native_kb_press(ch, delay=key_dwell(persona))
-        except Exception:  # noqa: BLE001
-            try:
-                await native_kb_type(ch)
-            except Exception:  # noqa: BLE001
-                pass
+    native_kb_down = getattr(kb, "down", None)
+    native_kb_up = getattr(kb, "up", None)
+
+    async def _kb_down(k):
+        if native_kb_down is None:
+            raise AttributeError("keyboard.down")
+        return await native_kb_down(k)
+
+    async def _kb_up(k):
+        if native_kb_up is None:
+            raise AttributeError("keyboard.up")
+        return await native_kb_up(k)
 
     async def _type_humanized(text):
-        text = str(text)
-        n = len(text)
-        for i, ch in enumerate(text):
-            try:
-                await _emit_key(ch)
-            except Exception:  # noqa: BLE001
-                break
-            if i < n - 1:
-                d = max(0.025, random.gauss(0.085, 0.045))
-                if ch in " \t\n":
-                    d += _rand(0.02, 0.10)
-                if random.random() < 0.05:
-                    d += _rand(0.18, 0.5)
-                await asyncio.sleep(d)
+        """Type on a key down/up TIMELINE (plan_typing): log-normal gaps with bigram factors and a
+        per-identity speed, rollover, a real Shift for uppercase/shifted symbols, type() fallback for
+        a key with no layout mapping (see _humanize.py)."""
+        await play_typing(plan_typing(str(text), persona, prng), _kb_down, _kb_up, native_kb_type)
 
     async def _focus(selector, timeout):
         loc = page.locator(selector).first
@@ -406,7 +473,7 @@ async def attach_humanize(browser, page, humanize=False, show_cursor=False, seed
         persona; press(key, delay=...) is the documented way to hold a key, so the caller wins)."""
         await _pointer_presence()
         if "delay" not in kw:
-            kw["delay"] = key_dwell(persona)
+            kw["delay"] = key_dwell(persona, prng)
         return await native_kb_press(key, **kw)
 
     async def hselect_option(selector, value=None, **options):
@@ -427,8 +494,8 @@ async def attach_humanize(browser, page, humanize=False, show_cursor=False, seed
             await loc.scroll_into_view_if_needed(timeout=timeout)
             box = await loc.bounding_box()
             if box:
-                x, y = click_point(box, st["pos"], persona)
-                await _glide(x, y)
+                x, y = click_point(box, st["pos"], persona, prng)
+                await _glide(x, y, target_w=min(box["width"], box["height"]))
                 await asyncio.sleep(_rand(60, 160) / 1000.0)
             picked = await _select_by_keyboard(page, selector, value, options)
             if picked is not None:
@@ -681,7 +748,7 @@ def _patch_locator_class():
                     # Human endpoint dynamics (the two worst slider tells): grab hesitation AFTER
                     # pressing + a settle dwell BEFORE releasing, from the page's motor persona.
                     persona = getattr(page, "_ant0browser_persona", None)
-                    grab_ms, release_ms = drag_dwell(persona) if persona else (_rand(130, 360), _rand(90, 230))
+                    grab_ms, release_ms = drag_dwell(persona, getattr(page, "_ant0browser_rng", None)) if persona else (_rand(130, 360), _rand(90, 230))
                     await page.mouse.move(sx, sy)
                     await asyncio.sleep(_rand(100, 200) / 1000.0)
                     await page.mouse.down()                     # native -> button held across the glide

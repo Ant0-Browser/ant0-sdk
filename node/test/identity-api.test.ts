@@ -102,6 +102,7 @@ describe("three-mode identity API", () => {
     await expect(launch({ fingerprint: "legacy" } as never)).rejects.toThrow(/identity.*overrides/);
     await expect(launch({ identity: { mode: "native" }, fingerprintProfile: profile() } as never)).rejects.toThrow(/fingerprintProfile/);
     await expect(serve({ lightStealth: true } as never)).rejects.toThrow(/lightStealth/);
+    await expect(serve({ lightProfile: true } as never)).rejects.toThrow(/lightProfile/);
     await expect(serve({ profile: "auto", profileSelect: {} } as never)).rejects.toThrow(/profile/);
   });
 
@@ -143,7 +144,8 @@ describe("three-mode identity API", () => {
     expect(resolved.platform).toBe("windows");
     expect(resolved.brand).toBe("chrome");
     expect(resolveIdentity({ mode: "native" }).platform).toBeUndefined();
-    expect(resolveIdentity({ mode: "native" }).brand).toBeUndefined();
+    // A native identity presents as Google Chrome (UA-CH brands), but derives no platform.
+    expect(resolveIdentity({ mode: "native" }).brand).toBe("chrome");
 
     const prepared = prepareIdentityOptions({ identity: { mode: "captured", source: profile() } });
     expect(prepared.options.platform).toBe("windows");

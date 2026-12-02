@@ -58,7 +58,7 @@ export interface FingerprintOptions {
   /**
    * screen.width in CSS px. NOTE: spoofing screen dimensions is inconsistent
    * (a faked screen cannot be reconciled with the real window/render surface), so this is
-   * opt-in and is NOT part of the `lightStealth` preset. Best when the host's real display matches.
+   * opt-in and is NOT part of the `lightProfile` preset. Best when the host's real display matches.
    */
   screenWidth?: number;
   /** screen.height in CSS px (see the caveat on `screenWidth`). */
@@ -74,13 +74,18 @@ export interface FingerprintOptions {
   /** navigator.maxTouchPoints (0 on a mouse-only desktop). */
   maxTouchPoints?: number;
   /**
-   * Light-stealth preset: spoof a coherent, seed-derived bundle of the metadata axes that SURVIVE
+   * Light profile preset: apply a coherent, seed-derived bundle of the metadata axes that SURVIVE
    * the real browser — hardwareConcurrency, deviceMemory, colorDepth, devicePixelRatio,
-   * maxTouchPoints — applied via the native override switches ONLY (never the `--fingerprint`
+   * maxTouchPoints — via the native override switches ONLY (never the `--fingerprint`
    * persona machinery / farbling). Rendering (canvas/WebGL/audio/fonts),
-   * TLS, and the real Chrome version are all left untouched, so the identity stays coherent and
-   * coherent. Screen dimensions are deliberately NOT spoofed (a faked screen is inconsistent with the real window) — pass screenWidth/etc. explicitly to opt in. An explicit field wins over the preset.
-   * The lightest identity variation.
+   * TLS, and the real Chrome version are all left untouched, so the values stay consistent with
+   * each other. Screen dimensions are deliberately NOT set (a screen that differs from the real window is inconsistent) — pass screenWidth/etc. explicitly to opt in. An explicit field wins over the preset.
+   * The lightest per-profile variation.
+   */
+  lightProfile?: boolean;
+  /**
+   * @deprecated Renamed to `lightProfile`; same values, same behaviour. Passing both with different
+   * values throws `sdk.light_profile_conflict`. No runtime warning is emitted.
    */
   lightStealth?: boolean;
   /** Geolocation as "lat,lng" (only returned when the page is granted permission). */
@@ -194,6 +199,7 @@ export const FINGERPRINT_KEYS: (keyof FingerprintOptions)[] = [
   "colorDepth",
   "devicePixelRatio",
   "maxTouchPoints",
+  "lightProfile",
   "lightStealth",
   "location",
   "timezone",
@@ -303,10 +309,10 @@ export function profileAcceptLanguage(value: string | Record<string, unknown>): 
 
 // Coherent Windows-plausible desktop/laptop metadata bundles, indexed by a hash of the seed:
 // [screen_w, screen_h, avail_w, avail_h, dpr, color_depth, device_memory_gb, hw_concurrency].
-// lightStealth uses ONLY dpr/color_depth/device_memory/hw_concurrency from each row (screen stays
-// real — see the note on `lightStealth`). The screen columns are retained so an explicit opt-in
+// lightProfile uses ONLY dpr/color_depth/device_memory/hw_concurrency from each row (screen stays
+// real — see the note on `lightProfile`). The screen columns are retained so an explicit opt-in
 // screen spoof can reuse a coherent row.
-const LIGHT_STEALTH_PROFILES: readonly (readonly [number, number, number, number, number, number, number, number])[] = [
+const LIGHT_PROFILES: readonly (readonly [number, number, number, number, number, number, number, number])[] = [
   [1920, 1080, 1920, 1040, 1.0, 24, 8, 8],
   [1920, 1080, 1920, 1040, 1.0, 24, 16, 12],
   [1920, 1080, 1920, 1040, 1.0, 24, 16, 16],
@@ -324,19 +330,19 @@ const LIGHT_STEALTH_PROFILES: readonly (readonly [number, number, number, number
 ];
 
 /**
- * Deterministic, coherent metadata bundle for `lightStealth`, applied via the NATIVE override
+ * Deterministic, coherent metadata bundle for `lightProfile`, applied via the NATIVE override
  * switches only (never `--fingerprint`). Spoofs ONLY the axes that stay consistent with the real browser:
  * hardwareConcurrency, deviceMemory, colorDepth, devicePixelRatio, maxTouchPoints. It deliberately
  * does NOT spoof screen/avail dimensions (a faked screen is inconsistent). Presents the
  * browser's REAL version (no brandVersion spoof — a version lie desyncs UA-CH + TLS from the real
  * binary). The seed->row mapping matches the Python SDK (full sha256 digest as a big integer mod N).
  */
-export function lightStealthValues(seed?: string | number): Partial<FingerprintOptions> {
+export function lightProfileValues(seed?: string | number): Partial<FingerprintOptions> {
   // Default seed string for seedless calls: the same persona every time unless an explicit seed is passed.
   const key = seed === undefined || seed === null || String(seed) === "" ? "ant0-light-stealth" : String(seed);
   const hex = createHash("sha256").update(key, "utf8").digest("hex");
-  const idx = Number(BigInt("0x" + hex) % BigInt(LIGHT_STEALTH_PROFILES.length));
-  const row = LIGHT_STEALTH_PROFILES[idx];
+  const idx = Number(BigInt("0x" + hex) % BigInt(LIGHT_PROFILES.length));
+  const row = LIGHT_PROFILES[idx];
   return {
     devicePixelRatio: row[4],
     colorDepth: row[5],
@@ -410,14 +416,39 @@ export function defaultTimezone(primaryLang: string): string | undefined {
   return "America/New_York";
 }
 
+/** @deprecated Renamed to `lightProfileValues`. */
+export const lightStealthValues = lightProfileValues;
+
+/** Resolve `lightProfile` and its deprecated alias `lightStealth` into one boolean.
+ * Both given with different values is an error; equal values are accepted. Using `lightStealth`
+ * emits one DeprecationWarning per process (code ANT0_DEP_LIGHT_STEALTH). */
+let warnedLightStealth = false;
+export function resolveLightProfile(o: { lightProfile?: unknown; lightStealth?: unknown }): boolean {
+  const a = o.lightProfile;
+  const b = o.lightStealth;
+  const has = (v: unknown) => v !== undefined && v !== null;
+  if (has(a) && has(b) && Boolean(a) !== Boolean(b)) {
+    throw new SdkInputError("sdk.light_profile_conflict",
+      "lightProfile and its deprecated alias lightStealth were given with different values; pass only lightProfile");
+  }
+  if (has(b) && !warnedLightStealth) {
+    warnedLightStealth = true;
+    process.emitWarning("lightStealth is deprecated; use lightProfile (same behaviour)", {
+      type: "DeprecationWarning",
+      code: "ANT0_DEP_LIGHT_STEALTH",
+    });
+  }
+  return Boolean(has(a) ? a : b);
+}
+
 /** The persona's device pixel ratio when the SDK knows it, else undefined (a native identity, or an
  * engine-picked persona, leaves the real display scale alone). Order: the explicit
- * `devicePixelRatio`, the `lightStealth` bundle's value, then a v2 profile's `display.device_pixel_ratio`. */
+ * `devicePixelRatio`, the `lightProfile` bundle's value, then a v2 profile's `display.device_pixel_ratio`. */
 export function personaDpr(o: FingerprintOptions): number | undefined {
   const ok = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0 && v <= 8;
   if (ok(o.devicePixelRatio)) return o.devicePixelRatio;
-  if (o.devicePixelRatio === undefined && o.lightStealth) {
-    const v = lightStealthValues(o.fingerprint).devicePixelRatio;
+  if (o.devicePixelRatio === undefined && resolveLightProfile(o)) {
+    const v = lightProfileValues(o.fingerprint).devicePixelRatio;
     if (ok(v)) return v;
   }
   const d = profileDisplay(o);
@@ -474,11 +505,11 @@ function profileSchemaVersion(value: string | Record<string, unknown>): unknown 
 export function fingerprintArgs(o: FingerprintOptions, identityApi = false): string[] {
   const args: string[] = [];
   o = { ...o }; // never mutate the caller's options
-  if (o.lightStealth) {
+  if (resolveLightProfile(o)) {
     // Fill in the coherent metadata bundle via native override switches. An explicit caller field
     // (e.g. deviceMemory: 16) wins over the preset. CRITICAL: never emit --fingerprint, so the
     // persona machinery / farbling never engages; each value then takes the C++ flag > real path.
-    const preset = lightStealthValues(o.fingerprint) as Record<string, unknown>;
+    const preset = lightProfileValues(o.fingerprint) as Record<string, unknown>;
     for (const [k, v] of Object.entries(preset)) {
       const cur = (o as Record<string, unknown>)[k];
       if (cur === undefined || cur === null || cur === "") (o as Record<string, unknown>)[k] = v;
@@ -516,7 +547,7 @@ export function fingerprintArgs(o: FingerprintOptions, identityApi = false): str
   args.push(...webgpuOverridePlan(o).args);
   set("fingerprint-hardware-concurrency", o.hardwareConcurrency);
   // Native metadata overrides (flag > persona > real). Read directly by the getters — no
-  // --fingerprint persona machinery — so they are safe to spoof individually or via lightStealth.
+  // --fingerprint persona machinery — so they are safe to spoof individually or via lightProfile.
   //
   // Emit each EXACTLY ONCE. These were previously set in two separate blocks, so every override
   // went out twice. Chromium takes the last occurrence and the values were identical, so nothing

@@ -177,14 +177,14 @@ describe("launchPlan", () => {
     expect(p.args).not.toContain("--headless=new");
   });
 
-  it("env is process.env (stringified, no undefined) plus the shader dialect when asked", async () => {
+  it("env is process.env (stringified, no undefined); shaderDialect hlsl sets nothing", async () => {
     const udd = temp("ant0-udd-");
     const plain = await plan({ port: 45678, userDataDir: udd });
     expect(plain.env.PATH).toBe(process.env.PATH);
     expect(Object.values(plain.env).every((v) => typeof v === "string")).toBe(true);
     expect(plain.env.ANT0_BROWSER_SHADER_DIALECT).toBeUndefined();
     const hlsl = await plan({ port: 45678, userDataDir: udd, shaderDialect: "hlsl" });
-    expect(hlsl.env.ANT0_BROWSER_SHADER_DIALECT).toBe("hlsl");
+    expect(hlsl.env.ANT0_BROWSER_SHADER_DIALECT).toBeUndefined(); // hlsl has no engine implementation: not set
     expect(hlsl.env.PATH).toBe(process.env.PATH);
   });
 

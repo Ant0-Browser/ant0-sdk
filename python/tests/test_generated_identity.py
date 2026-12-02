@@ -53,7 +53,7 @@ def test_generated_wrapper_shape_and_reuse(tmp_path):
 def test_resolve_identity_uses_model_directory(tmp_path):
     identities = tmp_path / "identities"
     mode, options = resolve_identity({
-        "mode": "synthetic", "key": "acct",
+        "mode": "synthetic", "key": "acct", "os": "windows",
         "model_directory": str(model_dir(tmp_path)),
         "identity_directory": str(identities),
     })
@@ -61,7 +61,7 @@ def test_resolve_identity_uses_model_directory(tmp_path):
     assert options["fingerprint_profile"]["compatibility"]["browser_major"] == CHROMIUM_MAJOR
     # Persisted and authoritative on the second resolve.
     again, options2 = resolve_identity({
-        "mode": "synthetic", "key": "acct",
+        "mode": "synthetic", "key": "acct", "os": "windows",
         "model_directory": str(model_dir(tmp_path)),
         "identity_directory": str(identities),
     })
@@ -71,7 +71,7 @@ def test_resolve_identity_uses_model_directory(tmp_path):
 def test_resolve_identity_uses_env_model_source(tmp_path, monkeypatch):
     monkeypatch.setenv("ANT0_BROWSER_MODEL_SOURCE", str(model_dir(tmp_path)))
     mode, options = resolve_identity({
-        "mode": "synthetic", "key": "env-acct",
+        "mode": "synthetic", "key": "env-acct", "os": "windows",
         "identity_directory": str(tmp_path / "identities"),
     })
     assert mode == "synthetic"
@@ -82,7 +82,7 @@ def test_resolve_identity_uses_env_model_source(tmp_path, monkeypatch):
 def test_model_directory_takes_precedence_over_template_directory(tmp_path):
     # A model source and a (nonexistent) template dir together must choose the model without error.
     mode, options = resolve_identity({
-        "mode": "synthetic", "key": "prec",
+        "mode": "synthetic", "key": "prec", "os": "windows",
         "model_directory": str(model_dir(tmp_path)),
         "template_directory": str(tmp_path / "does-not-exist"),
         "identity_directory": str(tmp_path / "identities"),
