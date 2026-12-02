@@ -100,7 +100,7 @@ describe("drag endpoints", () => {
     for (let k = 0; k < 50; k++) {
       const d = dragDwell(p, mulberry32(k));
       expect(d.grabMs).toBeGreaterThanOrEqual(p.grabMinMs);
-      expect(d.grabMs).toBeLessThanOrEqual(p.grabMaxMs);
+      expect(d.grabMs).toBeLessThanOrEqual(p.grabMaxMs * 1.6); // log-normal tail may pass the window (was a uniform draw in-window)
       expect(d.releaseMs).toBeGreaterThanOrEqual(p.releaseMinMs);
     }
   });
@@ -137,6 +137,51 @@ describe("clickPoint", () => {
       expect(pt.y).toBeGreaterThanOrEqual(box.y + 2);
     }
   });
+
+  it("clicks near the current point with a 1-3 px tremor when the cursor already rests inside the box", () => {
+    const p = makePersona("cp");
+    const box = { x: 100, y: 100, width: 40, height: 40 };
+    const seen = new Set<string>();
+    for (let k = 0; k < 200; k++) {
+      const pt = clickPoint(box, { x: 121, y: 117 }, p, mulberry32(k));
+      const ox = Math.abs(pt.x - 121), oy = Math.abs(pt.y - 117);
+      // 1-3 px per axis; only the centre nudge (+/-1 px on x) can bring one axis back to 0 or to 4
+      expect(ox).toBeLessThanOrEqual(4);
+      expect(oy).toBeGreaterThanOrEqual(1);
+      expect(oy).toBeLessThanOrEqual(3);
+      expect(ox + oy).toBeGreaterThanOrEqual(1);
+      seen.add(`${pt.x},${pt.y}`);
+    }
+    expect(seen.size).toBeGreaterThan(8);
+  });
+
+  it("never returns the exact centre, even with the cursor resting on or next to it", () => {
+    const p = makePersona("cp");
+    const box = { x: 100, y: 100, width: 40, height: 40 };
+    for (const from of [{ x: 120, y: 120 }, { x: 121, y: 119 }, { x: 119, y: 121 }]) {
+      for (let k = 0; k < 300; k++) {
+        const pt = clickPoint(box, from, p, mulberry32(k));
+        expect(pt.x === 120 && pt.y === 120).toBe(false);
+        expect(pt.x).toBeGreaterThanOrEqual(102);
+        expect(pt.x).toBeLessThanOrEqual(138);
+        expect(pt.y).toBeGreaterThanOrEqual(102);
+        expect(pt.y).toBeLessThanOrEqual(138);
+      }
+    }
+  });
+
+  it("re-aims inward from the 2 px edge band and tremors back inside at the inset", () => {
+    const p = makePersona("cp");
+    const box = { x: 100, y: 100, width: 40, height: 40 };
+    const pt = clickPoint(box, { x: 101, y: 120 }, p, mulberry32(3));
+    expect(pt.x).toBeGreaterThanOrEqual(102);
+    for (let k = 0; k < 100; k++) {
+      const e = clickPoint(box, { x: 102, y: 138 }, p, mulberry32(k));
+      expect(e.x).toBeGreaterThanOrEqual(102);
+      expect(e.y).toBeLessThanOrEqual(138);
+      expect(e.x === 102 && e.y === 138).toBe(false);
+    }
+  });
 });
 
 describe("planAmbient", () => {
@@ -149,5 +194,46 @@ describe("planAmbient", () => {
     // distinct positions (real entropy, not a frozen cursor)
     const distinct = new Set(steps.map((s) => `${Math.round(s.x)},${Math.round(s.y)}`));
     expect(distinct.size).toBeGreaterThan(20);
+  });
+});
+
+describe("planMove: no overshoot from inside the target", () => {
+  const maxAlong = (steps: { x: number; y: number }[], from: { x: number; y: number }, to: { x: number; y: number }) => {
+    const D = Math.hypot(to.x - from.x, to.y - from.y);
+    const ux = (to.x - from.x) / D, uy = (to.y - from.y) / D;
+    return { D, m: Math.max(...steps.map((s) => (s.x - from.x) * ux + (s.y - from.y) * uy)) };
+  };
+  it("a forced-overshoot persona never overshoots from inside the box, still does from outside", () => {
+    const p = { ...makePersona("ovr"), overshootProb: 1 };
+    const to = { x: 500, y: 300 };
+    let inside = 0, outside = 0;
+    for (let s = 1; s <= 40; s++) {
+      const a = planMove({ x: 440, y: 300 }, to, p, { targetW: 130, rng: mulberry32(s) }); // |dx|=60 <= 65
+      const { D, m } = maxAlong(a, { x: 440, y: 300 }, to);
+      if (m > D + 3) inside++;
+      const b = planMove({ x: 400, y: 300 }, to, p, { targetW: 80, rng: mulberry32(s) });
+      const r = maxAlong(b, { x: 400, y: 300 }, to);
+      if (r.m > r.D + 3) outside++;
+    }
+    expect(inside).toBe(0);
+    expect(outside).toBeGreaterThan(30);
+  });
+  it("uses targetH for the vertical half-extent, and the default rate from outside stays ~27%", () => {
+    const p = { ...makePersona("ovr2"), overshootProb: 1 };
+    const to = { x: 500, y: 300 }, from = { x: 500, y: 360 };      // dy = 60
+    const tall = planMove(from, to, p, { targetW: 80, targetH: 130, rng: mulberry32(3) });
+    const flat = planMove(from, to, p, { targetW: 80, targetH: 20, rng: mulberry32(3) });
+    const t = maxAlong(tall, from, to), f = maxAlong(flat, from, to);
+    expect(t.m).toBeLessThan(t.D + 3);
+    expect(f.m).toBeGreaterThan(f.D + 3);
+    const q = makePersona("ovr3");
+    let over = 0; const N = 600;
+    for (let s = 1; s <= N; s++) {
+      const a = planMove({ x: 100, y: 100 }, { x: 600, y: 300 }, q, { rng: mulberry32(s) });
+      const r = maxAlong(a, { x: 100, y: 100 }, { x: 600, y: 300 });
+      if (r.m > r.D + 3) over++;
+    }
+    expect(over / N).toBeGreaterThan(0.15);
+    expect(over / N).toBeLessThan(0.4);
   });
 });

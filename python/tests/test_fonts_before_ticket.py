@@ -44,7 +44,7 @@ def order(monkeypatch, tmp_path):
     monkeypatch.setattr(ant0browser, "_guard", lambda e: None)
     monkeypatch.setattr("ant0browser.fontpack.resolve_font_pack", pack)
     monkeypatch.setattr("ant0browser.fontpack.pack_families", lambda p: [])
-    monkeypatch.setattr("ant0browser._fonts.linux_font_env", lambda e, pack=None: {})
+    monkeypatch.setattr("ant0browser._fonts.linux_font_env", lambda e, pack=None, persona_os=None: {})
 
     def boom(*a, **k):
         raise Spawned

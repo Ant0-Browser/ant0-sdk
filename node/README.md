@@ -18,19 +18,19 @@ Direct SDK launches require all of the following:
 2. Complete sign-in in the Ant0 application; its local `ant0d` daemon uses that signed-in, licensed state to provide launch tickets.
 3. Set `ANT0_BROWSER_BINARY` to the absolute path of that installation's engine executable before starting Node.js.
 
-The SDK checks that the executable is an Ant0 build; stock Chrome or Chromium is not a substitute. SDK package version `0.2.2` and the installed engine release version are independent.
+The SDK checks that the executable is an Ant0 build; stock Chrome or Chromium is not a substitute. SDK package version `0.2.3-beta.2` and the installed engine release version are independent.
 
 ## Install
 
 ```bash
-npm install ant0-browser@0.2.2
+npm install ant0-browser@0.2.3-beta.2
 ```
 
-0.2.2 is the current release. `npm install ant0-browser` installs it too.
+This is a beta release, published under the npm `beta` dist-tag (`npm install ant0-browser@beta`); `npm install ant0-browser` (the `latest` tag) keeps installing the current stable release, 0.2.2, until a stable 0.2.3 ships.
 
 ```bash
-# pin the exact version for reproducible installs
-npm install --save-exact ant0-browser@0.2.2
+# pin the exact beta for reproducible installs
+npm install --save-exact ant0-browser@0.2.3-beta.2
 ```
 
 Package metadata declares Node.js 18 or newer. See the qualification table below for tested environments.
@@ -65,13 +65,15 @@ try {
 
 Omitting `identity` selects native identity. Captured or synthetic identities and explicit overrides are also available; creating a new synthetic identity requires separately authorized local model or template assets. Those assets are not included in the package.
 
+A newly generated synthetic identity follows the host OS: a Linux host gets a Linux persona (generated offline), anything else a Windows one. `identity: { mode: "synthetic", key, os: "windows" | "linux" }` overrides this; without `os`, `overrides.platform` of `windows` or `linux` is used. A stored identity keeps the OS it was created with. `audioProfile` and `network` overrides apply to Windows personas only.
+
 Optional `overrides: { audioProfile: { sampleRate, baseLatency, outputLatency } }` replaces individual audio fields for one launch (launch-only, never saved into the identity). The default is the real-world distribution of the population model.
 
 Optional `overrides: { network: { rtt, downlink, effectiveType } }` sets the persona's base `navigator.connection` link for one launch (launch-only, never saved; engine ant0.7 or later). Newly generated synthetic identities get a speech voice list in the persona's language; saved identities are not rewritten.
 
 ## Screen scale and the window
 
-When the SDK knows the persona's device pixel ratio (an explicit `devicePixelRatio`, `lightStealth`, or a v2 profile's `display.device_pixel_ratio`) it adds `--force-device-scale-factor=<ratio>`, so the page sees the persona's scale on a Linux host too. A Playwright `viewport` alone emulates scale 1, so the SDK adds the matching `deviceScaleFactor` unless you set your own. A headed window is kept on the real display: its size is clamped to the display divided by the scale. The display is read from `ANT0_DISPLAY_SIZE=WIDTHxHEIGHT` or, on Linux, `xrandr`/`xdpyinfo`; Windows and macOS are not detected, so pass your own window size there (your `--window-size`, `--start-maximized`, `--start-fullscreen` or `--kiosk` always wins). A persona the engine picks by itself, and a native identity, get no flag.
+When the SDK knows the persona's device pixel ratio (an explicit `devicePixelRatio`, `lightProfile`, or a v2 profile's `display.device_pixel_ratio`) it adds `--force-device-scale-factor=<ratio>`, so the page sees the persona's scale on a Linux host too. A Playwright `viewport` alone emulates scale 1, so the SDK adds the matching `deviceScaleFactor` unless you set your own. A headed window is kept on the real display: its size is clamped to the display divided by the scale. The display is read from `ANT0_DISPLAY_SIZE=WIDTHxHEIGHT` or, on Linux, `xrandr`/`xdpyinfo`; Windows and macOS are not detected, so pass your own window size there (your `--window-size`, `--start-maximized`, `--start-fullscreen` or `--kiosk` always wins). A persona the engine picks by itself, and a native identity, get no flag.
 
 ## Playwright calls that do not work on Ant0
 

@@ -7,6 +7,10 @@
 // launch; suppressible with quiet:true or ANT0_BROWSER_NO_WARN=1. coherenceWarnings() is pure (no I/O).
 
 import { readdirSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 import { webgpuOverridePlan } from "./webgpu-override.js";
 import { CHROMIUM_MAJOR } from "./chromium-version.js";
 import { canvasMode, type CanvasOptions } from "./canvas.js";
@@ -37,11 +41,79 @@ export function gpuHostMissingFor(
 ): string | undefined {
   const host = hostPlatform ?? process.platform;
   if ((identityMode !== "captured" && identityMode !== "synthetic") || !host.startsWith("linux")) return undefined;
-  if (fp.disableGpuFingerprint) return undefined;
+  if (fp.disableGpuFingerprint || fp.gpuStringSpoof === false) return undefined;
   const gr = String(fp.gpuRenderer ?? "").toLowerCase();
   if (SOFTWARE_GPU.some((s) => gr.includes(s))) return undefined;
   if (linuxHostHasGpu(driDir)) return undefined;
   return identityMode;
+}
+
+/** Names a Windows adapter query reports for a software adapter: "Microsoft Basic Render Driver" (the
+ * ANGLE string seen on the W1 VM) and "Microsoft Basic Display Adapter" (the OS's fallback display
+ * driver). Anything else, including a hypervisor's own virtual adapter, is not judged software. */
+const WINDOWS_SOFTWARE_ADAPTERS = ["microsoft basic", "swiftshader", "software adapter"];
+
+let windowsAdaptersCache: Promise<string[]> | undefined;
+/** Names of the video adapters on this Windows host (PowerShell Win32_VideoController), probed once
+ * per process with a 5 s limit, off the event loop. The PROMISE is cached so concurrent launches share
+ * one probe. An empty list means "could not tell". Never rejects. */
+export function windowsVideoAdapterNames(): Promise<string[]> {
+  if (windowsAdaptersCache) return windowsAdaptersCache;
+  windowsAdaptersCache = (async () => {
+    try {
+      const { stdout } = await execFileAsync("powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }"],
+        { encoding: "utf8", timeout: 5000, windowsHide: true });
+      return String(stdout).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    } catch { return []; /* unknown stays "not software" */ }
+  })();
+  return windowsAdaptersCache;
+}
+/** Test hook: forget the cached Windows adapter list. */
+export function resetWindowsAdapterCache(): void { windowsAdaptersCache = undefined; }
+
+/** True when this host renders on a software adapter. Linux: no DRM device under /dev/dri (the same
+ * signal as {@link linuxHostHasGpu}). Windows: every adapter reported by Win32_VideoController is a
+ * Microsoft Basic adapter. Other hosts and any unknown answer are false. Does I/O; `probe` injects it. */
+export async function hostGpuIsSoftware(
+  hostPlatform?: string,
+  probe: { driDir?: string; windowsAdapters?: () => string[] | Promise<string[]> } = {},
+): Promise<boolean> {
+  const host = hostPlatform ?? process.platform;
+  if (host.startsWith("linux")) return !linuxHostHasGpu(probe.driDir);
+  if (host.startsWith("win")) {
+    const names = (await (probe.windowsAdapters ?? windowsVideoAdapterNames)()).map((n) => n.toLowerCase());
+    return names.length > 0 && names.every((n) => WINDOWS_SOFTWARE_ADAPTERS.some((m) => n.includes(m)));
+  }
+  return false;
+}
+
+export const GPU_SOFTWARE_HOST_CODE = "gpu-software-host";
+export const GPU_SOFTWARE_HOST_MESSAGE =
+  "this host has no hardware GPU (a software adapter renders WebGL), so gpuStringSpoof is switched off " +
+  "for this launch: the persona's GPU strings would sit next to software-tier capabilities, which " +
+  "check pages read as a contradiction. The browser reports this host's real WebGL vendor/renderer. " +
+  "Pass overrides.gpuStringSpoof (true or false) to choose yourself.";
+
+/** On a software-adapter host, default `gpuStringSpoof` to false for a captured or synthetic identity
+ * (a native identity spoofs no GPU) unless the caller set it or asked for the whole GPU real. With `engine`,
+ * engines older than ant0.8 are skipped. Mutates
+ * `fingerprint`; prints one warning. Call before the launch args are built. Returns true if it applied. */
+export async function applySoftwareGpuDefault(
+  fingerprint: Record<string, unknown>, identityMode: string | undefined, quiet?: boolean,
+  hostPlatform?: string, probe?: Parameters<typeof hostGpuIsSoftware>[1],
+  engine?: { version: unknown },
+): Promise<boolean> {
+  if (identityMode !== "captured" && identityMode !== "synthetic") return false;
+  if (fingerprint.gpuStringSpoof !== undefined || fingerprint.disableGpuFingerprint) return false;
+  // Before ant0.8 the engine cannot honour a GPU-string-only switch-off, so the automatic default would
+  // only trigger a follow-on warning about a setting the user never set. An explicit value is untouched.
+  if (engine && !engineHasGpuCanvasFixes(engine.version)) return false;
+  if (!(await hostGpuIsSoftware(hostPlatform, probe))) return false;
+  fingerprint.gpuStringSpoof = false;
+  if (!quiet && !process.env.ANT0_BROWSER_NO_WARN)
+    process.stderr.write(`ant0-browser: warning: [${GPU_SOFTWARE_HOST_CODE}] ${GPU_SOFTWARE_HOST_MESSAGE}\n`);
+  return true;
 }
 
 /** First engine release that closes the narrow-switch gaps: WebGPU, limits and shader precision follow
@@ -67,6 +139,9 @@ export function engineHasGpuCanvasFixes(engineVersion: unknown): boolean {
   return true;
 }
 
+/** Code of the warning for an identity whose OS differs from the host's (same in the Python SDK). */
+export const CROSS_OS_IDENTITY_CODE = "cross-os-identity";
+
 export interface CoherenceWarning {
   severity: "warn" | "note";
   code: string;
@@ -87,6 +162,13 @@ function hostFamily(host: string): string | null {
   if (host === "darwin" || host.startsWith("mac")) return "macos";
   if (host.startsWith("linux")) return "linux";
   return null;
+}
+/** The OS family a persona names: identity.os.family (schema 4) or compatibility.os_family (schema 2). */
+function personaOsFamily(profile: unknown): string | undefined {
+  const p = profile as { schema_version?: unknown; compatibility?: { os_family?: unknown }; identity?: { os?: { family?: unknown } } } | null | undefined;
+  if (typeof p !== "object" || p === null) return undefined;
+  const os = p.schema_version === 4 ? p.identity?.os?.family : p.compatibility?.os_family;
+  return typeof os === "string" && os.trim() ? os.trim().toLowerCase() : undefined;
 }
 function gpuIncoherent(renderer: string, platform: string): string | null {
   const r = renderer.toLowerCase();
@@ -145,6 +227,12 @@ export function coherenceWarnings(
       `platform='${platform}' but this host is ${fam} and no fingerprintProfile supplies that OS's ` +
       `fonts/metrics - font, canvas and font-list hashes will be host-native and won't match a real ` +
       `${platform} Chrome. Use a fingerprintProfile captured on ${platform}, or set platform='${fam}'.`);
+  const personaOs = personaOsFamily(profile);
+  if (personaOs && fam && personaOs !== fam)
+    warn(CROSS_OS_IDENTITY_CODE,
+      `this identity claims ${personaOs}, but this host is ${fam}. This host's text rendering (fonts and glyph ` +
+      `metrics) can't follow the claimed OS, and some check pages report that mismatch as tampering. The ` +
+      `launch is not refused; use an identity of the host's OS (${fam}) for the cleanest result.`);
   if (gpuR && platform) {
     const why = gpuIncoherent(gpuR, platform);
     if (why) warn("gpu-platform", `gpuRenderer is incoherent with platform='${platform}' (${why}): '${gpuR}'.`);
@@ -279,6 +367,15 @@ export function warnCanvasNoiseNoKey(quiet?: boolean): void {
 /** A debug-level line: printed only when ANT0_BROWSER_DEBUG is set. */
 export function debugLog(message: string): void {
   if (process.env.ANT0_BROWSER_DEBUG) process.stderr.write(`ant0-browser: debug: ${message}\n`);
+}
+
+/** Codes of the generated-identity OS warnings (same in the Python SDK). */
+export const GENERATED_OS_WINDOWS_CODE = "generated-os-windows";
+export const IDENTITY_OS_IGNORED_CODE = "identity-os-ignored";
+/** Print an identity OS warning to stderr unless quiet or ANT0_BROWSER_NO_WARN. */
+export function warnIdentityOs(code: string, message: string, quiet?: boolean): void {
+  if (quiet || process.env.ANT0_BROWSER_NO_WARN) return;
+  process.stderr.write(`ant0-browser: warning: [${code}] ${message}\n`);
 }
 
 /** Code and text of the warning for a platform or brand override on a schema 4 persona (same in the Python SDK). */

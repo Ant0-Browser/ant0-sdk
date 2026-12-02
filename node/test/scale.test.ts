@@ -26,11 +26,11 @@ describe("persona scale flag", () => {
     expect(personaDpr({ fingerprintProfile: JSON.stringify(profileWithDpr(2)) })).toBe(2);
   });
 
-  it("an explicit devicePixelRatio beats the profile; lightStealth supplies one", () => {
+  it("an explicit devicePixelRatio beats the profile; lightProfile supplies one", () => {
     expect(personaDpr({ devicePixelRatio: 1.5, fingerprintProfile: profileWithDpr(1) })).toBe(1.5);
-    const dpr = personaDpr({ lightStealth: true, fingerprint: "seed-x" });
+    const dpr = personaDpr({ lightProfile: true, fingerprint: "seed-x" });
     expect(dpr).toBeGreaterThan(0);
-    expect(flag(fingerprintArgs({ lightStealth: true, fingerprint: "seed-x" }))).toEqual([`--force-device-scale-factor=${dpr}`]);
+    expect(flag(fingerprintArgs({ lightProfile: true, fingerprint: "seed-x" }))).toEqual([`--force-device-scale-factor=${dpr}`]);
   });
 
   it("emits nothing when the SDK does not know the persona's scale", () => {

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ant0-browser"
-version = "0.2.2"
+version = "0.2.3b2"
 description = "Playwright SDK for a separately installed Ant0 Browser engine."
 readme = "README.md"
 requires-python = ">=3.9"

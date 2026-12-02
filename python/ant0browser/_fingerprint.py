@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import sys
+import warnings
 
 from ._canvas import CANVAS_NOISE_KEY_SWITCH, assert_canvas_noise_key, canvas_mode
 from ._errors import SdkValueError
@@ -26,7 +27,7 @@ FINGERPRINT_KEYS = (
     "gpu_vendor",
     "gpu_renderer",
     "hardware_concurrency",
-    # ant0-browser-light-stealth: individual native metadata overrides (no persona machinery).
+    # light profile: individual native metadata overrides (no persona machinery).
     "device_memory",
     "screen_width",
     "screen_height",
@@ -35,6 +36,8 @@ FINGERPRINT_KEYS = (
     "color_depth",
     "device_pixel_ratio",
     "max_touch_points",
+    "light_profile",
+    # Deprecated alias of light_profile (same values; both with different values raises).
     "light_stealth",
     "location",
     "timezone",
@@ -67,7 +70,7 @@ _FLAGS = {
     "gpu_vendor": "fingerprint-gpu-vendor",
     "gpu_renderer": "fingerprint-gpu-renderer",
     "hardware_concurrency": "fingerprint-hardware-concurrency",
-    # ant0-browser-light-stealth: direct native-override switches (flag > persona > real).
+    # light profile: direct native-override switches (flag > persona > real).
     "device_memory": "fingerprint-device-memory",
     "screen_width": "fingerprint-screen-width",
     "screen_height": "fingerprint-screen-height",
@@ -233,7 +236,7 @@ def _default_timezone(primary_lang):
 # (screen_w, screen_h, avail_w, avail_h, dpr, color_depth, device_memory_gb, hw_concurrency).
 # screen_* are LOGICAL (CSS) px; avail_h subtracts a ~40px taskbar; dpr matches the
 # scaling that produces that logical size; all mouse-only desktops (max_touch=0).
-_LIGHT_STEALTH_PROFILES = (
+_LIGHT_PROFILES = (
     (1920, 1080, 1920, 1040, 1.0, 24, 8, 8),     # FHD desktop
     (1920, 1080, 1920, 1040, 1.0, 24, 16, 12),   # FHD desktop, mid
     (1920, 1080, 1920, 1040, 1.0, 24, 16, 16),   # FHD desktop, high
@@ -251,7 +254,7 @@ _LIGHT_STEALTH_PROFILES = (
 )
 
 
-def _light_stealth_values(seed):
+def _light_profile_values(seed):
     """Deterministic, coherent metadata bundle applied via the NATIVE override switches only
     (never --fingerprint), so the persona machinery and farbling hooks
     stay dormant and rendering surfaces (canvas / WebGL / audio / fonts) stay at the real host
@@ -266,7 +269,7 @@ def _light_stealth_values(seed):
     # Default seed string for seedless calls: the same persona every time unless an explicit seed is passed.
     key = str(seed if seed not in (None, "") else "ant0-light-stealth")
     h = int(hashlib.sha256(key.encode("utf-8")).hexdigest(), 16)
-    _sw, _sh, _aw, _ah, dpr, depth, mem, hw = _LIGHT_STEALTH_PROFILES[h % len(_LIGHT_STEALTH_PROFILES)]
+    _sw, _sh, _aw, _ah, dpr, depth, mem, hw = _LIGHT_PROFILES[h % len(_LIGHT_PROFILES)]
     # Present the browser's REAL version -- do NOT spoof brand_version. A Chrome-major lie moves
     # the UA-CH version AND (via tls_profile="match-persona") the TLS ClientHello off the genuine
     # binary, while the binary's real JS/engine surface still reflects its true version -- another
@@ -319,15 +322,41 @@ def _profile_display(value):
     return display if isinstance(display, dict) else None
 
 
+# Deprecated name, kept for callers that imported the private helper.
+_light_stealth_values = _light_profile_values
+
+
+def resolve_light_profile(opts):
+    """Resolve ``light_profile`` and its deprecated alias ``light_stealth`` into one bool.
+
+    Both given with different values raises; equal values are accepted. Using ``light_stealth``
+    issues a ``DeprecationWarning``."""
+    a = opts.get("light_profile")
+    b = opts.get("light_stealth")
+    if a is not None and b is not None and bool(a) != bool(b):
+        raise SdkValueError(
+            "sdk.light_profile_conflict",
+            "light_profile and its deprecated alias light_stealth were given with different values; "
+            "pass only light_profile",
+        )
+    if b is not None:
+        warnings.warn(
+            "light_stealth is deprecated; use light_profile (same behaviour)",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+    return bool(a if a is not None else b)
+
+
 def persona_dpr(opts):
     """The persona's device pixel ratio when the SDK knows it, else None (a native identity, or an
     engine-picked persona, leaves the real display scale alone). Order: the explicit
-    ``device_pixel_ratio``, the ``light_stealth`` bundle's value, then a v2 profile's
+    ``device_pixel_ratio``, the ``light_profile`` bundle's value, then a v2 profile's
     ``display.device_pixel_ratio``."""
     if _ok_dpr(opts.get("device_pixel_ratio")):
         return opts["device_pixel_ratio"]
-    if opts.get("device_pixel_ratio") is None and opts.get("light_stealth"):
-        value = _light_stealth_values(opts.get("fingerprint"))["device_pixel_ratio"]
+    if opts.get("device_pixel_ratio") is None and resolve_light_profile(opts):
+        value = _light_profile_values(opts.get("fingerprint"))["device_pixel_ratio"]
         if _ok_dpr(value):
             return value
     display = _profile_display(opts.get("fingerprint_profile"))
@@ -369,11 +398,11 @@ def _profile_schema(value):
 def fingerprint_args(opts, identity_api=False):
     """Build the Chromium switches for a dict of fingerprint options."""
     args = []
-    opts = dict(opts)  # ant0-browser-light-stealth: never mutate the caller's fp dict
-    if opts.get("light_stealth"):
+    opts = dict(opts)  # light profile: never mutate the caller's fp dict
+    if resolve_light_profile(opts):
         # Fill in a coherent metadata bundle via native override switches. setdefault
         # semantics: an explicit caller kwarg (e.g. device_memory=16) wins over the preset.
-        for _k, _v in _light_stealth_values(opts.get("fingerprint")).items():
+        for _k, _v in _light_profile_values(opts.get("fingerprint")).items():
             if opts.get(_k) in (None, ""):
                 opts[_k] = _v
         # CRITICAL: never emit --fingerprint, so CurrentPersona()/farble never engage;

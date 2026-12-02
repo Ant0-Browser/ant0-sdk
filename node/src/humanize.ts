@@ -20,8 +20,19 @@
 // the native keyboard (trusted; shift handled by the engine) with human inter-key timing. No
 // special binary command required.
 
+import { randomBytes } from "node:crypto";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
-import { makePersona, planMove, dragDwell, clickHold, keyDwell, clickPoint, planAmbient, gaussFrom, type Persona, type Step } from "./motion.js";
+import {
+  makePersona, planMove, dragDwell, clickHold, keyDwell, clickPoint, planAmbient, gaussFrom, mulberry32,
+  planWheel, planTyping, type Persona, type Rng, type Step, type TypeEvent,
+} from "./motion.js";
+
+/** The LIVE input stream: a mulberry32 seeded from OS crypto randomness, so playback (paths, holds,
+ * typing timeline, wheel gaps) differs on every page/launch even for the same profile. Persona TRAITS
+ * stay seeded (makePersona); only what is consumed while playing input is unseeded. */
+export function liveRng(): Rng {
+  return mulberry32(randomBytes(4).readUInt32LE(0));
+}
 
 export interface HumanizeOptions {
   /** Humanize all input (move/click/drag/scroll/type) as native trusted events. */
@@ -31,6 +42,8 @@ export interface HumanizeOptions {
   /** @internal Fingerprint seed → a stable per-identity motor persona (cadence, tremor, overshoot,
    * handedness). Threaded from `fingerprint` by launch(); unset ⇒ a random persona per session. */
   seed?: string | number;
+  /** @internal Test hook: the live input stream. Default is an unseeded crypto-seeded stream per page. */
+  rng?: Rng;
 }
 
 /** Overlay: a red dot that follows real mousemove events. Idempotent IIFE so it works both as
@@ -57,22 +70,73 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v
 // Same unseeded live source as rand() — the seeded persona rng stays inside motion.ts, this is only
 // for placing a point in a plausible spread instead of on an exact landmark.
 const gauss = () => gaussFrom(Math.random);
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-// Compact keyboard-adjacency map for realistic fat-finger typos.
-const NEARBY: Record<string, string> = {
-  a: "sqwz", b: "vghn", c: "xdfv", d: "sfecx", e: "wrsdf", f: "dgrtcv",
-  g: "fhtyb", h: "gjybn", i: "ujko", j: "hkunm", k: "jloi", l: "kop",
-  m: "njk", n: "bhjm", o: "iklp", p: "ol", q: "wa", r: "edft",
-  s: "awedxz", t: "rfgy", u: "yhji", v: "cfgb", w: "qase", x: "zsdc",
-  y: "tghu", z: "asx",
-};
-function nearbyKey(ch: string): string {
-  const lo = ch.toLowerCase();
-  const n = NEARBY[lo];
-  if (!n) return ch;
-  const w = n[Math.floor(Math.random() * n.length)];
-  return ch === ch.toUpperCase() && ch !== ch.toLowerCase() ? w.toUpperCase() : w;
+/** Injectable clock for the playback helpers (tests drive a fake one; production uses the real one). */
+export interface PlayClock { now: () => number; sleep: (ms: number) => Promise<void>; }
+/** One display frame (ms). Real Chrome coalesces mousemove to ~60 Hz, so dispatches are paced to it. */
+export const FRAME_MS = 16;
+const realClock: PlayClock = { now: () => performance.now(), sleep };
+
+/**
+ * Play a motion plan against the WALL CLOCK. Sample i is due at the sum of the earlier `sleepMs`.
+ * Each native mouse.move is acknowledged only about once per frame (~16.7 ms) while the planner emits
+ * a sample every ~7.7 ms, so walking every sample stretched a plan 2-3x. Here a sample already in the
+ * past is skipped, the LAST sample is always delivered, and we sleep only when ahead of the plan.
+ * Dispatches are at least FRAME_MS apart (the final landing included: it waits for the frame gap,
+ * so the total may run up to one frame past the plan); samples due inside one frame are collapsed
+ * to the latest.
+ * `move` returns false/throws to abort. Returns the number of samples actually delivered.
+ */
+export async function playSteps(
+  steps: Step[], move: (s: Step) => Promise<unknown>, clock: PlayClock = realClock
+): Promise<number> {
+  if (!steps.length) return 0;
+  const due: number[] = [];
+  let acc = 0;
+  for (const s of steps) { due.push(acc); acc += s.sleepMs; }
+  const t0 = clock.now();
+  let i = 0, sent = 0, lastAt = -Infinity;
+  while (i < steps.length) {
+    // never dispatch sooner than one frame after the previous dispatch, nor before the sample is due
+    const wait = Math.max(t0 + due[i], lastAt + FRAME_MS) - clock.now();
+    if (wait > 0) await clock.sleep(wait);
+    const el = clock.now() - t0;
+    while (i < steps.length - 1 && due[i + 1] <= el) i++;   // several due inside one frame: send only the latest
+    lastAt = clock.now();
+    try { await move(steps[i]); } catch { return sent; }
+    sent++; i++;
+  }
+  const tail = steps[steps.length - 1].sleepMs;           // the last sample's own dwell
+  if (tail > 0) await clock.sleep(tail);
+  return sent;
+}
+
+/** Play a typing timeline (motion.ts planTyping) on the wall clock through down/up. A key whose `down`
+ * fails (no US-layout mapping, e.g. "é") is typed with `type` instead and its `up` is skipped; every
+ * key still down at the end (or on error) is released, so a stuck Shift/key is impossible. */
+export async function playTyping(
+  events: TypeEvent[],
+  kb: { down: (k: string) => Promise<unknown>; up: (k: string) => Promise<unknown>; type: (t: string) => Promise<unknown> },
+  clock: PlayClock = realClock
+): Promise<void> {
+  const t0 = clock.now();
+  const held = new Set<string>();
+  try {
+    for (const e of events) {
+      const wait = t0 + e.at - clock.now();
+      if (wait > 1) await clock.sleep(wait);
+      if (e.kind === "down") {
+        try { await kb.down(e.key); held.add(e.key); }
+        catch { try { await kb.type(e.key); } catch { /* best-effort */ } }
+      } else if (held.has(e.key)) {
+        held.delete(e.key);
+        try { await kb.up(e.key); } catch { /* best-effort */ }
+      }
+    }
+  } finally {
+    for (const k of [...held]) { try { await kb.up(k); } catch { /* best-effort */ } }
+  }
 }
 
 const SELECT_ALL = "Control+a"; // Ant0 Browser ships a Windows binary; Control is correct.
@@ -108,6 +172,11 @@ export async function attachHumanize(browser: Browser, page: Page, opts: Humaniz
   // seeds. Stored on the page so the module-level Locator.dragTo patch can reach it too.
   const persona: Persona = makePersona(opts.seed);
   (page as any)._ant0BrowserPersona = persona;
+  // LIVE stream for every drawn quantity in the humanize path (holds, wheel gaps, typing timeline,
+  // path shape): unseeded (crypto) per page, so the same script on the same profile never replays
+  // identical timing. Only the persona traits above are seeded.
+  const prng: Rng = opts.rng ?? liveRng();
+  (page as any)._ant0BrowserRng = prng;
 
   // Tracked cursor position so each move continues from where the last one ended.
   // `held` tracks whether a mouse button is currently down — see mouse.move below.
@@ -128,17 +197,13 @@ export async function attachHumanize(browser: Browser, page: Page, opts: Humaniz
   // Native input carries the button state, so a button pressed via mouse.down() stays held across
   // the whole path — the same code powers a free move AND a held-button drag.
   const dispatch = async (steps: Step[]): Promise<void> => {
-    for (const s of steps) {
-      try { await nativeMove(s.x, s.y); } catch { break; }
-      st.placed = true;
-      await sleep(s.sleepMs);
-    }
+    await playSteps(steps, async (m) => { await nativeMove(m.x, m.y); st.placed = true; });
   };
 
   // Move to (x, y) as a minimum-jerk sum-of-submovements path (primary ballistic + corrective homing)
   // with colored sub-pixel noise and Fitts-scaled duration. `settle` adds a seating jiggle (drag).
   const glide = async (x: number, y: number, o: { settle?: boolean; targetW?: number } = {}): Promise<void> => {
-    await dispatch(planMove(st, { x, y }, persona, { settle: o.settle, targetW: o.targetW }));
+    await dispatch(planMove(st, { x, y }, persona, { settle: o.settle, targetW: o.targetW, rng: prng }));
     st.x = x; st.y = y;
   };
 
@@ -198,7 +263,7 @@ export async function attachHumanize(browser: Browser, page: Page, opts: Humaniz
   // an action needs one but names no coordinates.
   const ambient = async (ms: number): Promise<void> => {
     try {
-      const steps = planAmbient(st, await viewport(), persona, ms);
+      const steps = planAmbient(st, await viewport(), persona, ms, prng);
       await dispatch(steps);
       if (steps.length) { st.x = steps[steps.length - 1].x; st.y = steps[steps.length - 1].y; }
     } catch { /* best-effort ambient */ }
@@ -274,7 +339,7 @@ export async function attachHumanize(browser: Browser, page: Page, opts: Humaniz
     await glide(x, y);
     await sleep(rand(40, 130)); // brief dwell before pressing, like a human
     // delay = the mousedown→mouseup HOLD (human ~60–150 ms); without it Playwright releases in ~2 ms.
-    try { await nativeClick(x, y, { delay: clickHold(persona) }); } catch { /* best-effort */ }
+    try { await nativeClick(x, y, { delay: clickHold(persona, prng) }); } catch { /* best-effort */ }
   };
 
   // Opt-in ambient / pre-challenge cursor activity: idle drift + a few non-goal moves so a behavioral
@@ -316,28 +381,21 @@ export async function attachHumanize(browser: Browser, page: Page, opts: Humaniz
     } catch { /* best-effort: scroll from wherever the cursor is */ }
   };
 
-  // scroll easing: break into eased chunks of native wheel deltas
+  // A wheel is a stream of detents: one native event per 100 px notch with log-normal gaps (median
+  // 47 ms), the remainder on the last event (motion.ts planWheel) — not eased fractions of arbitrary size.
+  // sleep() is local, NOT page.waitForTimeout (a CDP round-trip per call is protocol traffic scripts can score).
   mouse.wheel = async (dx: number, dy: number) => {
     await scrollAnchor();
-    const steps = Math.max(5, Math.min(24, Math.round((Math.abs(dx) + Math.abs(dy)) / 60)));
-    const ease = (u: number) => 1 - Math.pow(1 - u, 2.2); // ease-OUT: fast flick -> slow inertial settle
-    let px = 0, py = 0;
-    for (let i = 1; i <= steps; i++) {
-      const f = ease(i / steps);
-      const nxw = Math.round(dx * f), nyw = Math.round(dy * f);
-      await nativeWheel(nxw - px, nyw - py); px = nxw; py = nyw;
-      // local sleep, NOT page.waitForTimeout: the latter is a CDP round-trip per call, so it
-      // emits protocol traffic scripts can score — a self-inflicted tell
-      // inside the humanize path. setTimeout is off-protocol.
-      await sleep(rand(10, 38));
-      if (Math.random() < 0.07) await sleep(rand(40, 120)); // occasional mid-scroll pause (reading)
-      // A hand resting on the mouse does not hold it perfectly still through a long scroll. Without
-      // this a wheel burst is the one input where the pointer coordinate never changes at all.
-      if (steps >= 10 && i > 2 && i < steps && Math.random() < 0.06) {
-        try { await glide(st.x + gauss() * 3.5, st.y + gauss() * 2.5); } catch { /* drift is cosmetic */ }
+    const evs = planWheel(dx, dy, prng);
+    for (let i = 0; i < evs.length; i++) {
+      await nativeWheel(evs[i].dx, evs[i].dy);
+      if (evs[i].sleepMs > 0) await sleep(evs[i].sleepMs);
+      // A hand resting on the mouse does not hold it perfectly still through a long scroll; without this
+      // a wheel burst is the one input where the pointer coordinate never changes at all.
+      if (evs.length >= 10 && i > 1 && i < evs.length - 1 && prng() < 0.06) {
+        try { await glide(st.x + gaussFrom(prng) * 3.5, st.y + gaussFrom(prng) * 2.5); } catch { /* drift is cosmetic */ }
       }
     }
-    if (px !== dx || py !== dy) await nativeWheel(dx - px, dy - py);
   };
 
   // ----------------------------------------------------------------- keyboard
@@ -345,35 +403,15 @@ export async function attachHumanize(browser: Browser, page: Page, opts: Humaniz
   const nativeKbType = keyboard.type.bind(keyboard);
   const nativeKbPress = keyboard.press.bind(keyboard);
 
-  // Emit one character with a human keydown→keyup DWELL. keyboard.press's `delay` IS the hold
-  // (keyboard.type's delay is only inter-key flight), so per-char press gives the missing dwell.
-  // Fall back to type() for anything press can't map (some symbols / composed chars).
-  const emitKey = async (ch: string): Promise<void> => {
-    try { await nativeKbPress(ch, { delay: keyDwell(persona) }); }
-    catch { try { await nativeKbType(ch); } catch { /* best-effort */ } }
-  };
+  const nativeKbDown = keyboard.down.bind(keyboard);
+  const nativeKbUp = keyboard.up.bind(keyboard);
 
-  // Type text key-by-key with human timing. Each char goes through the native keyboard (trusted;
-  // shift/symbols handled by the engine), so this stays isTrusted===true.
+  // Type text on a key down/up TIMELINE (motion.ts planTyping): log-normal gaps with bigram factors and a
+  // per-identity speed, log-normal dwell, so a key can go down before the previous one is up (rollover).
+  // Uppercase / shifted symbols carry a real Shift down/up and nothing else is down while it is held.
+  // Everything is native (trusted) keyboard input; a char with no layout mapping falls back to type().
   const humanTypeText = async (text: string): Promise<void> => {
-    const n = text.length;
-    for (let i = 0; i < n; i++) {
-      const ch = text[i];
-      if (/[a-zA-Z0-9]/.test(ch) && Math.random() < 0.02) {
-        try {
-          await emitKey(nearbyKey(ch));
-          await sleep(rand(120, 300));
-          await nativeKbPress("Backspace", { delay: keyDwell(persona) });
-          await sleep(rand(80, 200));
-        } catch { /* typo path best-effort */ }
-      }
-      try { await emitKey(ch); } catch { break; }
-      if (i < n - 1) {
-        if (Math.random() < 0.06) await sleep(rand(180, 450)); // brief thinking pause
-        else await sleep(rand(45, 150));
-        if (/\s/.test(ch)) await sleep(rand(20, 100)); // slight extra pause at word boundaries
-      }
-    }
+    await playTyping(planTyping(text, persona, prng), { down: nativeKbDown, up: nativeKbUp, type: nativeKbType });
   };
 
   // Keystrokes from a session in which the mouse never existed. Selector-based typing glides to the
@@ -408,7 +446,7 @@ export async function attachHumanize(browser: Browser, page: Page, opts: Humaniz
   keyboard.press = async (key: string, options: any = {}) => {
     await keyboardWarmup();
     const opts = options && typeof options === "object" ? options : {};
-    if (opts.delay === undefined) opts.delay = keyDwell(persona);
+    if (opts.delay === undefined) opts.delay = keyDwell(persona, prng);
     return nativeKbPress(key, opts);
   };
 
@@ -422,7 +460,7 @@ export async function attachHumanize(browser: Browser, page: Page, opts: Humaniz
     } catch { return false; }
   };
 
-  const pointFor = async (selector: string, timeout: number): Promise<{ x: number; y: number } | null> => {
+  const pointFor = async (selector: string, timeout: number): Promise<{ x: number; y: number; w: number } | null> => {
     const loc = page.locator(selector).first();
     await loc.waitFor({ state: "visible", timeout });
     await loc.scrollIntoViewIfNeeded({ timeout });
@@ -433,15 +471,16 @@ export async function attachHumanize(browser: Browser, page: Page, opts: Humaniz
     const box2 = await loc.boundingBox();
     if (!box2 || Math.abs(box2.x - box.x) > 1 || Math.abs(box2.y - box.y) > 1) return null;
     box = box2;
-    return clickPoint(box, st, persona); // 2D gaussian toward center, nudged to the approach side
+    // `w` is the REAL target size for Fitts's law (min side), not the planner's 24 px default.
+    return { ...clickPoint(box, st, persona, prng), w: Math.min(box.width, box.height) };
   };
 
   const focusClick = async (selector: string, timeout: number): Promise<boolean> => {
     const pt = await pointFor(selector, timeout);
     if (!pt) return false;
-    await glide(pt.x, pt.y);
+    await glide(pt.x, pt.y, { targetW: pt.w });
     await sleep(rand(40, 130));
-    await nativeClick(pt.x, pt.y, { delay: clickHold(persona) });
+    await nativeClick(pt.x, pt.y, { delay: clickHold(persona, prng) });
     return true;
   };
 
@@ -489,7 +528,7 @@ export async function attachHumanize(browser: Browser, page: Page, opts: Humaniz
       const timeout = options.timeout ?? 30000;
       const pt = await pointFor(selector, timeout);
       if (!pt) return nativePageDblclick(selector, options);
-      await glide(pt.x, pt.y);
+      await glide(pt.x, pt.y, { targetW: pt.w });
       await sleep(rand(40, 130));
       await nativeClick(pt.x, pt.y, { clickCount: 2, delay: rand(40, 90) });
     } catch {
@@ -507,7 +546,7 @@ export async function attachHumanize(browser: Browser, page: Page, opts: Humaniz
       // The persona's hold, for the same reason keyboard.press above carries one: this is the
       // path locator.press() delegates to, so without it every locator.press in a script emitted
       // a zero-length keypress while the typed text around it looked human.
-      await nativeKbPress(key, { delay: keyDwell(persona) });
+      await nativeKbPress(key, { delay: keyDwell(persona, prng) });
     } catch {
       return nativePagePress(selector, key, options);
     }
@@ -527,7 +566,7 @@ export async function attachHumanize(browser: Browser, page: Page, opts: Humaniz
       const timeout = options.timeout ?? 30000;
       try {
         const pt = await pointFor(selector, timeout);
-        if (pt) { await glide(pt.x, pt.y); await sleep(rand(50, 150)); }
+        if (pt) { await glide(pt.x, pt.y, { targetW: pt.w }); await sleep(rand(50, 150)); }
       } catch { /* the pre-move is best-effort; a trusted selection still beats a native one */ }
       try {
         const got = await trustedSelect(page, selector, values, timeout);
@@ -556,7 +595,7 @@ export async function attachHumanize(browser: Browser, page: Page, opts: Humaniz
           return orig(selector, options);
         }
         box = box2;
-        const cp = clickPoint(box, st, persona);
+        const cp = clickPoint(box, st, persona, prng);
         const x = cp.x, y = cp.y;
         try {
           const handle = await loc.elementHandle();
@@ -571,8 +610,8 @@ export async function attachHumanize(browser: Browser, page: Page, opts: Humaniz
             ));
           if (covered) return orig(selector, options); // covered -> let PW wait for it on top
         } catch { /* covered-by check best-effort */ }
-        await glide(x, y);
-        if (!noClick) { await sleep(rand(40, 130)); await nativeClick(x, y, { delay: clickHold(persona) }); }
+        await glide(x, y, { targetW: Math.min(box.width, box.height) });
+        if (!noClick) { await sleep(rand(40, 130)); await nativeClick(x, y, { delay: clickHold(persona, prng) }); }
         return;
       } catch {
         return orig(selector, options);
@@ -738,7 +777,7 @@ function patchLocatorClass(sample: Locator): void {
           // Human endpoint dynamics (the two worst slider tells): a grab hesitation AFTER pressing and
           // a settle dwell BEFORE releasing, drawn from the page's motor persona.
           const persona: Persona | undefined = pg._ant0BrowserPersona;
-          const { grabMs, releaseMs } = persona ? dragDwell(persona) : { grabMs: rand(130, 360), releaseMs: rand(90, 230) };
+          const { grabMs, releaseMs } = persona ? dragDwell(persona, pg._ant0BrowserRng) : { grabMs: rand(130, 360), releaseMs: rand(90, 230) };
           await pg.mouse.move(sx, sy); await sleep(rand(100, 200));
           await pg.mouse.down(); await sleep(grabMs);   // grab hesitation (native -> button held across glide)
           const heldGlide = pg._ant0BrowserHeldGlide;     // humanized held-button drag + seating jiggle (settle)

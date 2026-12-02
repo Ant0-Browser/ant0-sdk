@@ -71,7 +71,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr("ant0browser.fontpack.resolve_font_pack", lambda quiet=False, download=True: str(pack))
     monkeypatch.setattr("ant0browser.fontpack.pack_families", lambda p: [])
 
-    def spy(exe_path, pack_dir=None):
+    def spy(exe_path, pack_dir=None, persona_os=None):
         font_calls.append(pack_dir)
         return {"FONTCONFIG_FILE": SENTINEL}
     monkeypatch.setattr(_fonts, "linux_font_env", spy)

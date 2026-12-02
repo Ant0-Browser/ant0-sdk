@@ -4,6 +4,24 @@ Ant0 Browser SDK releases (npm `ant0-browser`, PyPI `ant0-browser`). Node and Py
 
 ## Unreleased
 
+## 0.2.3-beta.2 (2026-12-02)
+
+npm `0.2.3-beta.2`, PyPI `0.2.3b2`.
+
+- The option `lightStealth` (Python `light_stealth`) is renamed `lightProfile` (`light_profile`). It does the same thing: a seed-derived bundle of hardware concurrency, device memory, color depth, pixel ratio and touch points. The old name stays as a deprecated alias with the same values; using it emits a `DeprecationWarning` (Node: once per process, code `ANT0_DEP_LIGHT_STEALTH`; Python: `warnings.warn`, which Python hides by default unless run with `-W default` or under pytest); passing both with different values throws `sdk.light_profile_conflict`. Nothing is written to disk or sent to the daemon under either name, so no stored data changes.
+- Repeated clicks inside the same element land on slightly different points.
+- On Linux, a work area that ends past the screen edge starts at the screen origin, at any width.
+- Headful direct launches keep windows active when another window covers them.
+
+## 0.2.3-beta.1 (2026-11-24)
+
+npm `0.2.3-beta.1`, PyPI `0.2.3b1`.
+
+- A generated identity now follows the host OS (a Linux persona on Linux). Use `identity.os` to choose a different one.
+- Native identities present the Chrome brand.
+- New warnings for cross-OS identities, hosts with a software GPU, and the unsupported HLSL dialect.
+- Humanized input is upgraded: frame-paced mouse moves, timing that scales with target size, curved paths with overshoot, notch-based wheel scrolling, and a natural typing rhythm with key overlap. Timing is drawn fresh for each session.
+- Linux personas get Linux font settings on engines that ship them.
 - Speech voices follow the browser brand, in both SDKs. The 19 Google network voices are listed only under the Chrome brand; under Edge or no brand they are dropped (a Linux persona then lists no voices). Under Chrome a list that already holds some network voices becomes the local voices plus exactly the 19, and a list with none is left for the engine (ant0.14) to extend, so nothing is doubled. Android and macOS are untouched.
 
 ## 0.2.2 (2026-11-23)

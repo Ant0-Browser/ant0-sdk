@@ -104,7 +104,7 @@ def test_launch_accept_language_never_changes_payload(tmp_path):
 
     def launch(**extra):
         _, prepared = prepare_identity_options({
-            "identity": {"mode": "synthetic", "key": "acct-1", "model_directory": str(root),
+            "identity": {"mode": "synthetic", "key": "acct-1", "os": "windows", "model_directory": str(root),
                          "identity_directory": str(ids)},
             "overrides": extra}, FINGERPRINT_KEYS)
         return prepared["fingerprint_profile"]

@@ -13,6 +13,7 @@ import { assertPersonaProfileV4, type PersonaProfileV4 } from "./persona-profile
 import { isCanvasNoiseKey, newCanvasNoiseKey } from "./canvas.js";
 import { selectPersonaTemplateEntry, type PersonaTemplate } from "./template-selection.js";
 import { generatePersonaProfile, type PopulationModel } from "./population-model.js";
+import { generateLinuxPersona } from "./linux-population.js";
 import { SdkInputError, SdkRangeError, SdkTypeError } from "./errors.js";
 import type { ErrorClass } from "./errors.js";
 
@@ -29,6 +30,8 @@ const WRAPPER_FIELDS = [
 ];
 const WRAPPER_V2_FIELDS = ["algorithm", "algorithm_ref", "created_at", "profile", "schema_version"];
 const ALGORITHM_V3 = /^ant0\/persona-generate\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+/** Wrapper algorithm of a generated Linux persona (the provenance algorithm is ant0/persona-generate-linux/v1). */
+export const LINUX_WRAPPER_ALGORITHM = "ant0/persona-generate/linux-v1";
 /** Optional on every wrapper version when reading. Written only by wrapper v3 (new-format identities):
  * older releases require the exact v1/v2 field set, and these files travel to them in sync bundles.
  * Identities without a stored key use the key derived from the identity key (see canvas.ts). */
@@ -389,6 +392,24 @@ export function createOrLoadGeneratedIdentity(
   validatePersistedIdentity(wrapper);
   const data = Buffer.from(`${stableJson(wrapper)}\n`, "utf8");
   return publish(path, data) ? clone(wrapper) : clone(loadPath(path)) as GeneratedPersistedIdentity;
+}
+
+/** Load an authoritative identity or generate and persist a new offline Linux persona (schema 4,
+ * wrapper v3 with a fresh random canvas noise key). An existing file for the key, of any OS, is
+ * returned unchanged: it is never regenerated or converted. */
+export function createOrLoadGeneratedLinuxIdentity(
+  identityKey: string,
+  options: IdentityPersistenceOptions = {},
+): GeneratedPersistedIdentity | IssuedPersistedIdentity {
+  keyBytes(identityKey);
+  const directory = options.identityDir ?? resolveIdentityDirectory();
+  const deviceKey = loadOrCreateDeviceKey({ identityDir: directory });
+  const path = join(directory, identityFilename(identityKey, deviceKey));
+  if (existsSync(path)) return clone(loadPath(path)) as GeneratedPersistedIdentity | IssuedPersistedIdentity;
+  const profile = generateLinuxPersona(identityKey, deviceKey.toString("hex"));
+  return createOrLoadIssuedIdentity(identityKey, {
+    profile, algorithm: LINUX_WRAPPER_ALGORITHM, algorithmRef: profile.provenance.model.version,
+  }, options);
 }
 
 export interface IssuedIdentityRecord {

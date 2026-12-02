@@ -5,7 +5,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { extname, parse, resolve } from "node:path";
 import { TextDecoder } from "node:util";
 import {
-  createOrLoadGeneratedIdentity, createOrLoadIdentity, loadPersistedIdentity,
+  createOrLoadGeneratedIdentity, createOrLoadGeneratedLinuxIdentity, createOrLoadIdentity, loadPersistedIdentity,
 } from "./identity-persistence.js";
 import { FINGERPRINT_KEYS } from "./fingerprint.js";
 import { assertPersonaProfileV2, type PersonaProfileV2 } from "./persona-profile-v2.js";
@@ -14,7 +14,10 @@ import { assertCanvasNoiseKey, assertCanvasOption, canvasMode, canvasNoiseKeyFor
 import { loadPopulationModel } from "./population-model.js";
 import type { PersonaTemplate } from "./template-selection.js";
 import { SdkInputError, SdkTypeError } from "./errors.js";
-import { warnCanvasBridgeRemoved, warnCanvasNoiseNoKey, warnPersonaIdentityOverride } from "./warnings.js";
+import {
+  GENERATED_OS_WINDOWS_CODE, IDENTITY_OS_IGNORED_CODE, warnCanvasBridgeRemoved, warnCanvasNoiseNoKey,
+  warnIdentityOs, warnPersonaIdentityOverride,
+} from "./warnings.js";
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -26,6 +29,10 @@ export interface SyntheticIdentity {
   templateDirectory?: string;
   modelDirectory?: string;
   identityDirectory?: string;
+  /** OS of a NEW generated identity (one made from a population model). Default: the host OS
+   * (`linux` on a Linux host, `windows` elsewhere); `overrides.platform` of `windows` or `linux`
+   * applies when this is unset. A stored identity is never regenerated: it keeps the OS it has. */
+  os?: "windows" | "linux";
 }
 export type Identity = NativeIdentity | CapturedIdentity | SyntheticIdentity;
 /** Per-launch audio profile override. Each field is optional; a field left out keeps the persona's
@@ -55,7 +62,7 @@ export interface NetworkOverride {
   effectiveType?: "slow-2g" | "2g" | "3g" | "4g";
 }
 export type IdentityOverrides = Omit<import("./fingerprint.js").FingerprintOptions,
-  "fingerprint" | "fingerprintProfile" | "fingerprintProfileFile" | "lightStealth"> & { audioProfile?: AudioProfileOverride; network?: NetworkOverride };
+  "fingerprint" | "fingerprintProfile" | "fingerprintProfileFile" | "lightProfile" | "lightStealth"> & { audioProfile?: AudioProfileOverride; network?: NetworkOverride };
 
 const NETWORK_FIELDS: ReadonlyArray<[keyof NetworkOverride, string]> = [
   ["rtt", "rtt_ms"], ["downlink", "downlink_mbps"], ["effectiveType", "effective_type"],
@@ -244,7 +251,10 @@ export function canvasNoiseKeyOfIdentity(identity: Identity): string | undefined
 }
 
 /** Strictly resolve one public identity option into the canonical launch representation. */
-export function resolveIdentity(identity: Identity): ResolvedIdentity {
+export function resolveIdentity(
+  identity: Identity,
+  hints: { platform?: unknown; v2Overrides?: readonly string[]; quiet?: boolean } = {},
+): ResolvedIdentity {
   if (typeof identity !== "object" || identity === null || Array.isArray(identity)) {
     throw new SdkTypeError("sdk.identity_invalid", "identity must be an object");
   }
@@ -252,14 +262,17 @@ export function resolveIdentity(identity: Identity): ResolvedIdentity {
   const fields = Object.keys(value).sort().join("\0");
   if (value.mode === "native") {
     if (fields !== "mode") throw new SdkInputError("sdk.identity_invalid", "native identity must contain exactly 'mode'");
-    return { mode: "native" };
+    // A native machine still presents as Google Chrome: without a brand switch the engine reports the
+    // Chromium-only UA-CH brand list, which a UA-brand check reads as a non-Chrome browser. An
+    // overrides.brand still wins (applied after this).
+    return { mode: "native", brand: "chrome" };
   }
   if (value.mode === "captured") {
     if (fields !== "mode\0source") throw new SdkInputError("sdk.identity_invalid", "captured identity must contain exactly 'mode' and 'source'");
     return personaResult("captured", loadCapturedProfile(value.source as string | Record<string, unknown>));
   }
   if (value.mode === "synthetic") {
-    const allowed = new Set(["mode", "key", "templateDirectory", "modelDirectory", "identityDirectory"]);
+    const allowed = new Set(["mode", "key", "templateDirectory", "modelDirectory", "identityDirectory", "os"]);
     if (!("key" in value) || Object.keys(value).some((key) => !allowed.has(key))) {
       throw new SdkInputError("sdk.identity_invalid", "synthetic identity requires 'key' and only supports directory options");
     }
@@ -270,31 +283,65 @@ export function resolveIdentity(identity: Identity): ResolvedIdentity {
         && (typeof value.identityDirectory !== "string" || !value.identityDirectory)) {
       throw new SdkTypeError("sdk.identity_invalid", "identityDirectory must be a nonempty string");
     }
+    if (value.os !== undefined && value.os !== "windows" && value.os !== "linux") {
+      throw new SdkInputError("sdk.identity_invalid", "identity.os must be 'windows' or 'linux'");
+    }
     const persistenceOptions = { identityDir: value.identityDirectory as string | undefined };
     // A persisted identity is authoritative and never re-reads a model or template source.
     const existing = loadPersistedIdentity(value.key, persistenceOptions);
-    if (existing) return personaResult("synthetic", existing.profile);
+    if (existing) {
+      const storedOs = personaOsFamily(existing.profile);
+      if (value.os !== undefined && storedOs !== undefined && storedOs !== value.os) {
+        warnIdentityOs(IDENTITY_OS_IGNORED_CODE,
+          `identity.os "${value.os}" is ignored: the stored identity for this key is a ${storedOs} identity, ` +
+          "and a stored identity is never regenerated. Use a new key for a new identity.", hints.quiet);
+      }
+      return personaResult("synthetic", existing.profile);
+    }
     // Precedence: explicit modelDirectory > explicit templateDirectory > env model > env template.
     const modelDirectory = value.modelDirectory as string | undefined;
     const templateDirectory = value.templateDirectory as string | undefined;
     const envModel = process.env.ANT0_BROWSER_MODEL_SOURCE;
     const envTemplate = process.env.ANT0_BROWSER_TEMPLATE_SOURCE;
-    if (modelDirectory) {
-      const persisted = createOrLoadGeneratedIdentity(
-        value.key, loadPopulationModel(modelDirectory), persistenceOptions);
-      return personaResult("synthetic", persisted.profile);
+    // OS of a new generated identity: identity.os, then a windows/linux overrides.platform, then the host.
+    const hinted = typeof hints.platform === "string" ? hints.platform.trim().toLowerCase() : "";
+    let generatedOs: "windows" | "linux" = (value.os as "windows" | "linux" | undefined)
+      ?? (hinted === "windows" || hinted === "linux" ? hinted : process.platform.startsWith("linux") ? "linux" : "windows");
+    // audioProfile and network edit a v2 persona, which only the Windows generator makes: without an
+    // explicit identity.os they keep the Windows persona they always had (an explicit os "linux" with
+    // them is refused later, with the clear "requires a v2 persona" error).
+    const v2Overrides = hints.v2Overrides ?? [];
+    if (value.os === undefined && generatedOs === "linux" && v2Overrides.length > 0) {
+      generatedOs = "windows";
+      warnIdentityOs(GENERATED_OS_WINDOWS_CODE,
+        `a new generated identity is Windows, not the host's Linux, because ${v2Overrides.join(" and ")} ` +
+        "needs a v2 (Windows) persona. Set identity.os to choose the OS explicitly.", hints.quiet);
     }
+    const generate = (source: string): ResolvedIdentity => {
+      // The model source is loaded on every OS, so a wrong source fails the same way everywhere; the
+      // Linux generator itself reads only its own table.
+      const model = loadPopulationModel(source);
+      const persisted = generatedOs === "linux"
+        ? createOrLoadGeneratedLinuxIdentity(value.key as string, persistenceOptions)
+        : createOrLoadGeneratedIdentity(value.key as string, model, persistenceOptions);
+      return personaResult("synthetic", persisted.profile);
+    };
+    const templateOnly = (): void => {
+      if (value.os !== undefined)
+        warnIdentityOs(IDENTITY_OS_IGNORED_CODE,
+          `identity.os "${value.os}" is ignored: a template source picks a stored persona, and only a ` +
+          "population model source generates one for an OS.", hints.quiet);
+    };
+    if (modelDirectory) return generate(modelDirectory);
     if (templateDirectory) {
+      templateOnly();
       const persisted = createOrLoadIdentity(
         value.key, loadTemplateDirectory(templateDirectory), persistenceOptions);
       return personaResult("synthetic", persisted.profile);
     }
-    if (envModel) {
-      const persisted = createOrLoadGeneratedIdentity(
-        value.key, loadPopulationModel(envModel), persistenceOptions);
-      return personaResult("synthetic", persisted.profile);
-    }
+    if (envModel) return generate(envModel);
     if (envTemplate) {
+      templateOnly();
       const persisted = createOrLoadIdentity(
         value.key, loadTemplateDirectory(envTemplate), persistenceOptions);
       return personaResult("synthetic", persisted.profile);
@@ -371,13 +418,18 @@ export function prepareIdentityOptions(options: Record<string, unknown>): Prepar
     throw new SdkTypeError("sdk.identity_invalid", "overrides must be an object");
   }
   const allowed = new Set((FINGERPRINT_KEYS as string[]).filter(
-    (key) => !["fingerprint", "fingerprintProfile", "fingerprintProfileFile", "lightStealth"].includes(key),
+    (key) => !["fingerprint", "fingerprintProfile", "fingerprintProfileFile", "lightProfile", "lightStealth"].includes(key),
   ));
   allowed.add("audioProfile");
   allowed.add("network");
   const unsupported = Object.keys(overrides as object).filter((key) => !allowed.has(key));
   if (unsupported.length) throw new SdkInputError("sdk.identity_invalid", `unsupported identity override(s): ${unsupported.join(", ")}`);
-  const resolved = resolveIdentity((options.identity ?? { mode: "native" }) as Identity);
+  const set = overrides as Record<string, unknown>;
+  const resolved = resolveIdentity((options.identity ?? { mode: "native" }) as Identity, {
+    platform: set.platform,
+    v2Overrides: (["audioProfile", "network"] as const).filter((k) => set[k] !== undefined && set[k] !== null),
+    quiet: options.quiet === true,
+  });
   const clean = { ...options };
   delete clean.identity;
   delete clean.overrides;

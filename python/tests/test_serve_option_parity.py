@@ -41,7 +41,7 @@ def rig(monkeypatch, tmp_path):
     monkeypatch.setattr(ant0browser, "prepare_runtime_launch", runtime)
     monkeypatch.setattr(ant0browser, "_guard", lambda e: None)
     monkeypatch.setattr(_serve.subprocess, "Popen", popen)
-    monkeypatch.setattr(_fonts, "linux_font_env", lambda e, pack=None: {"FONTCONFIG_FILE": SENTINEL})
+    monkeypatch.setattr(_fonts, "linux_font_env", lambda e, pack=None, persona_os=None: {"FONTCONFIG_FILE": SENTINEL})
 
     def run(**kw):
         kw.setdefault("identity", {"mode": "native"})
@@ -56,9 +56,9 @@ def rig(monkeypatch, tmp_path):
     return state
 
 
-def test_shader_dialect_reaches_spawned_env(rig):
+def test_shader_dialect_hlsl_is_not_set_in_spawned_env(rig):
     rig.run(shader_dialect="hlsl")
-    assert rig.env[ENV_VAR] == "hlsl"
+    assert ENV_VAR not in rig.env  # hlsl has no engine implementation: not set
     assert rig.env["FONTCONFIG_FILE"] == SENTINEL
 
 
@@ -68,12 +68,12 @@ def test_font_helper_runs_before_shader_helper(rig, monkeypatch):
     monkeypatch.setenv("FONTCONFIG_FILE", "/os/fonts.conf")
     rig.run(shader_dialect="hlsl")
     assert rig.env["FONTCONFIG_FILE"] == SENTINEL
-    assert rig.env[ENV_VAR] == "hlsl"
+    assert ENV_VAR not in rig.env  # hlsl has no engine implementation: not set
 
 
 def test_shader_dialect_is_normalised_like_launch(rig):
     rig.run(shader_dialect="  HLSL ")
-    assert rig.env[ENV_VAR] == "hlsl"
+    assert ENV_VAR not in rig.env  # hlsl has no engine implementation: not set
 
 
 def test_shader_dialect_absent_leaves_env_unset(rig, monkeypatch):
@@ -116,7 +116,7 @@ def test_caller_env_reaches_spawned_env_with_launch_precedence(rig, monkeypatch)
     assert rig.env["SERVE_PARITY_MINE"] == "1"
     assert rig.env["SERVE_PARITY_BASE"] == "from-os"            # extends os.environ, as launch does
     assert rig.env["FONTCONFIG_FILE"] == "/mine/fonts.conf"      # caller env beats the font wiring
-    assert rig.env[ENV_VAR] == "hlsl"
+    assert ENV_VAR not in rig.env  # hlsl has no engine implementation: not set
 
 
 def test_caller_env_beats_os_environ_of_the_same_name(rig, monkeypatch):

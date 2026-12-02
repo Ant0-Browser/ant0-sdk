@@ -3,13 +3,15 @@
 import json
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, TypedDict, Union
 
 from ._errors import SdkTypeError, SdkValueError
 from ._speech_coherence import builtin_speech_if_contradicting, cohere_speech
 from .identity_persistence import (
-    create_or_load_generated_identity, create_or_load_identity, load_persisted_identity,
+    create_or_load_generated_identity, create_or_load_generated_linux_identity, create_or_load_identity,
+    load_persisted_identity,
 )
 from .persona_profile import validate_persona_profile
 from .persona_profile_v4 import is_persona_v4, validate_persona_profile_v4
@@ -36,6 +38,9 @@ class SyntheticIdentity(TypedDict, total=False):
     template_directory: os.PathLike
     model_directory: os.PathLike
     identity_directory: os.PathLike
+    #: OS of a NEW generated identity: "windows" or "linux". Default: the host OS, with overrides.platform
+    #: (windows/linux) used when unset. A stored identity is never regenerated.
+    os: str
 
 
 Identity = Union[NativeIdentity, CapturedIdentity, SyntheticIdentity]
@@ -257,8 +262,7 @@ def _identity_fingerprint_options(profile: Dict[str, Any]) -> Dict[str, Any]:
     The brand defaults to Google Chrome: the personas are plain-Chrome captures (UA says
     ``Chrome/<v>``), so ``navigator.userAgentData`` must advertise ``Google Chrome`` — otherwise it
     reports only the build's native ``Chromium`` brand, a UA/UA-CH mismatch.
-    Native mode is unaffected (it has no persona and never
-    calls this). A caller ``overrides={"platform"/"brand": ...}`` still wins (applied after this).
+    Native mode never calls this; it gets the same brand default in ``resolve_identity``. A caller ``overrides={"platform"/"brand": ...}`` still wins (applied after this).
     """
     if is_persona_v4(profile):
         # Schema 4: the profile file is the only source of the machine's identity (the engine applies the
@@ -280,8 +284,15 @@ def canvas_noise_key_of_identity(identity):
     return canvas_noise_key_for(persisted, identity["key"]) if persisted is not None else None
 
 
-def resolve_identity(identity: Identity) -> tuple[str, Dict[str, Any]]:
-    """Validate a public identity option and return its mode and fingerprint options."""
+def resolve_identity(identity: Identity, platform_hint: Any = None, v2_overrides=(), quiet: bool = False
+                     ) -> tuple[str, Dict[str, Any]]:
+    """Validate a public identity option and return its mode and fingerprint options.
+
+    ``v2_overrides`` names the set overrides that need a v2 (Windows) persona (audio_profile, network);
+    ``quiet`` silences the OS warnings."""
+    from ._warnings import (
+        GENERATED_OS_WINDOWS_CODE, IDENTITY_OS_IGNORED_CODE, warn_identity_os,
+    )
     if not isinstance(identity, Mapping):
         raise SdkTypeError("sdk.identity_invalid", "identity must be an object")
     mode = identity.get("mode")
@@ -289,13 +300,15 @@ def resolve_identity(identity: Identity) -> tuple[str, Dict[str, Any]]:
     if mode == "native":
         if fields != {"mode"}:
             raise SdkValueError("sdk.identity_invalid", "native identity must contain exactly 'mode'")
-        return mode, {}
+        # A native machine still presents as Google Chrome: without a brand switch the engine reports the
+        # Chromium-only UA-CH brand list. An overrides brand still wins (applied after this).
+        return mode, {"brand": "chrome"}
     if mode == "captured":
         if fields != {"mode", "source"}:
             raise SdkValueError("sdk.identity_invalid", "captured identity must contain exactly 'mode' and 'source'")
         return mode, _identity_fingerprint_options(load_captured_profile(identity["source"]))
     if mode == "synthetic":
-        allowed = {"mode", "key", "template_directory", "model_directory", "identity_directory"}
+        allowed = {"mode", "key", "template_directory", "model_directory", "identity_directory", "os"}
         if "key" not in fields or not fields <= allowed:
             raise SdkValueError("sdk.identity_invalid", "synthetic identity requires 'key' and only supports directory options")
         key = identity["key"]
@@ -310,21 +323,63 @@ def resolve_identity(identity: Identity) -> tuple[str, Dict[str, Any]]:
         template_dir = identity.get("template_directory")
         if template_dir is not None and not os.fspath(template_dir):
             raise SdkValueError("sdk.identity_invalid", "template_directory must not be empty")
+        os_choice = identity.get("os")
+        if "os" in identity and os_choice not in ("windows", "linux"):
+            raise SdkValueError("sdk.identity_invalid", "identity.os must be 'windows' or 'linux'")
         # A persisted identity is authoritative and never re-reads a model or template source.
         persisted = load_persisted_identity(key, identity_dir)
         if persisted is not None:
+            stored_os = _persona_os_family(persisted["profile"])
+            if os_choice is not None and stored_os is not None and stored_os != os_choice:
+                warn_identity_os(
+                    IDENTITY_OS_IGNORED_CODE,
+                    f'identity.os "{os_choice}" is ignored: the stored identity for this key is a {stored_os} '
+                    "identity, and a stored identity is never regenerated. Use a new key for a new identity.",
+                    quiet)
             return mode, _identity_fingerprint_options(persisted["profile"])
         # Precedence: explicit model_directory > explicit template_directory > env model > env template.
         env_model = os.environ.get("ANT0_BROWSER_MODEL_SOURCE")
         env_template = os.environ.get("ANT0_BROWSER_TEMPLATE_SOURCE")
+        # OS of a new generated identity: identity.os, then a windows/linux overrides.platform, then the host.
+        hinted = platform_hint.strip().lower() if isinstance(platform_hint, str) else ""
+        generated_os = os_choice or (
+            hinted if hinted in ("windows", "linux") else "linux" if sys.platform.startswith("linux") else "windows")
+
+        # audio_profile and network edit a v2 persona, which only the Windows generator makes: without an
+        # explicit identity.os they keep the Windows persona they always had (an explicit os "linux" with
+        # them is refused later, with the "requires a v2 persona" error).
+        v2_names = list(v2_overrides)
+        if os_choice is None and generated_os == "linux" and v2_names:
+            generated_os = "windows"
+            warn_identity_os(
+                GENERATED_OS_WINDOWS_CODE,
+                f"a new generated identity is Windows, not the host's Linux, because {' and '.join(v2_names)} "
+                "needs a v2 (Windows) persona. Set identity.os to choose the OS explicitly.", quiet)
+
+        def generate(source):
+            # The model source is loaded on every OS, so a wrong source fails the same way everywhere; the
+            # Linux generator itself reads only its own table.
+            model = load_population_model(source)
+            if generated_os == "linux":
+                return create_or_load_generated_linux_identity(key, identity_dir)
+            return create_or_load_generated_identity(key, model, identity_dir)
+
+        def template_only():
+            if os_choice is not None:
+                warn_identity_os(
+                    IDENTITY_OS_IGNORED_CODE,
+                    f'identity.os "{os_choice}" is ignored: a template source picks a stored persona, and only '
+                    "a population model source generates one for an OS.", quiet)
+
         if model_dir:
-            model = load_population_model(model_dir)
-            persisted = create_or_load_generated_identity(key, model, identity_dir)
+            persisted = generate(model_dir)
         elif template_dir:
+            template_only()
             persisted = create_or_load_identity(key, load_template_directory(template_dir), identity_dir)
         elif env_model:
-            persisted = create_or_load_generated_identity(key, load_population_model(env_model), identity_dir)
+            persisted = generate(env_model)
         elif env_template:
+            template_only()
             persisted = create_or_load_identity(key, load_template_directory(env_template), identity_dir)
         else:
             raise SdkValueError("sdk.identity_invalid", 
@@ -407,11 +462,14 @@ def prepare_identity_options(options: Mapping[str, Any], fingerprint_keys) -> tu
     overrides = options.get("overrides", {})
     if type(overrides) is not dict:
         raise SdkTypeError("sdk.identity_invalid", "overrides must be an object")
-    allowed = (set(fingerprint_keys) - {"fingerprint", "fingerprint_profile", "fingerprint_profile_file", "light_stealth"}) | {"audio_profile", "network"}
+    allowed = (set(fingerprint_keys) - {"fingerprint", "fingerprint_profile", "fingerprint_profile_file", "light_profile", "light_stealth"}) | {"audio_profile", "network"}
     unsupported = [key for key in overrides if key not in allowed]
     if unsupported:
         raise SdkValueError("sdk.identity_invalid", "unsupported identity override(s): " + ", ".join(unsupported))
-    mode, identity_options = resolve_identity(options.get("identity", {"mode": "native"}))
+    mode, identity_options = resolve_identity(
+        options.get("identity", {"mode": "native"}), overrides.get("platform"),
+        v2_overrides=[k for k in ("audio_profile", "network") if overrides.get(k) is not None],
+        quiet=bool(options.get("quiet")))
     prepared = {key: value for key, value in options.items() if key not in ("identity", "overrides")}
     prepared.update(identity_options)
     prepared.update({k: v for k, v in overrides.items() if k not in ("audio_profile", "network")})

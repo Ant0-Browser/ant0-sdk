@@ -100,9 +100,15 @@ export interface Persona {
   /** Per-key dwell window — keydown→keyup (ms). Human ~45–120 (right-skewed); scripted typing ~2–3 ms. */
   keyDwellMinMs: number;
   keyDwellMaxMs: number;
+  /** Per-identity typing speed multiplier on the down-to-down gap (0.8 fast … 1.3 slow). */
+  typeSpeed?: number;
+  /** Per-identity chance (0.2–0.36) that a reach (D ≥ 40 px) overshoots the target and comes back. */
+  overshootProb?: number;
 }
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+const log2 = (x: number) => Math.log(x) / Math.LN2;
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 /** Derive a stable motor persona from a fingerprint seed (or random when unseeded). */
 export function makePersona(seed?: string | number): Persona {
@@ -130,19 +136,27 @@ export function makePersona(seed?: string | number): Persona {
     clickHoldMaxMs: 150,
     keyDwellMinMs: 45,
     keyDwellMaxMs: 120,
+    // drawn LAST so every field above keeps its value for an existing seed
+    typeSpeed: lerp(0.8, 1.3, r()),
+    overshootProb: lerp(0.2, 0.36, r()),
   };
 }
 
-/** A human mousedown→mouseup click hold (ms), right-skewed (most clicks brief, some linger). Fixes
- * the ~2 ms instant-press tell shared by clicks. */
-export function clickHold(p: Persona, rng: Rng = Math.random): number {
-  return p.clickHoldMinMs + Math.min(1, Math.abs(gaussFrom(rng)) * 0.5) * (p.clickHoldMaxMs - p.clickHoldMinMs);
+/** Log-normal sample: `median · exp(sigma · z)`. */
+export function logNormal(median: number, sigma: number, rng: Rng = Math.random): number {
+  return median * Math.exp(sigma * gaussFrom(rng));
 }
 
-/** A human per-key keydown→keyup dwell (ms), right-skewed (a floor + occasional longer holds — the
- * empirical human dwell shape). Fixes the ~2–3 ms instant-keystroke tell. */
-export function keyDwell(p: Persona, rng: Rng = Math.random): number {
-  return p.keyDwellMinMs + Math.min(1, Math.abs(gaussFrom(rng)) * 0.45) * (p.keyDwellMaxMs - p.keyDwellMinMs);
+/** A human mousedown→mouseup click hold (ms): log-normal 108·exp(0.45·z) clamped to 45–400 — median
+ * ≈110, long right tail (human reference: median 110, SD ≈98). */
+export function clickHold(_p: Persona, rng: Rng = Math.random): number {
+  return clamp(logNormal(108, 0.45, rng), 45, 400);
+}
+
+/** A human per-key keydown→keyup dwell (ms): log-normal, median ≈91 (human p5–p95 55–167), clamped
+ * to 40–400. */
+export function keyDwell(_p: Persona, rng: Rng = Math.random): number {
+  return clamp(logNormal(91, 0.36, rng), 40, 400);
 }
 
 export interface Point { x: number; y: number; }
@@ -159,8 +173,6 @@ export interface PlanOpts {
   rng?: Rng;
 }
 
-const log2 = (x: number) => Math.log(x) / Math.LN2;
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 /** Cubic bezier point at parameter e (0..1). */
 function bez(p0: number, c1: number, c2: number, p1: number, e: number): number {
@@ -189,9 +201,15 @@ function sampleSubmove(
   // perpendicular unit for the path bow; sign follows the persona's handedness bias
   const nx = -dy / dist, ny = dx / dist;
   const bowSign = p.approachBias >= 0 ? 1 : -1;
-  const bow = bowSign * (0.04 + Math.abs(gaussFrom(rng)) * 0.05) * Math.min(dist, 260) * (0.5 + Math.abs(p.approachBias));
+  // Path bow: peak deviation from the chord is a log-normal fraction of the chord (median ≈9.5%, so a
+  // typical reach bends ≈5–10% and an occasional one 15–20%), NOT capped at a fixed pixel length. The
+  // second control point carries a random share k of the first one's offset, so the arc is asymmetric
+  // (a cubic with offsets o1,o2 peaks at ≈0.375·(o1+o2)); `bow` is solved to hit the drawn peak.
+  const devFrac = clamp(logNormal(0.095, 0.5, rng), 0.015, 0.25);
+  const k2 = lerp(0.3, 1.1, rng());
+  const bow = bowSign * devFrac * dist / (0.375 * (1 + k2));
   const c1x = a.x + dx * 0.33 + nx * bow, c1y = a.y + dy * 0.33 + ny * bow;
-  const c2x = a.x + dx * 0.66 + nx * bow, c2y = a.y + dy * 0.66 + ny * bow;
+  const c2x = a.x + dx * 0.66 + nx * bow * k2, c2y = a.y + dy * 0.66 + ny * bow * k2;
   let t = t0;
   for (let i = 1; i <= n; i++) {
     const e = minJerk(i / n);
@@ -234,6 +252,7 @@ function sampleSubmove(
 export function planMove(from: Point, to: Point, p: Persona, opts: PlanOpts = {}): Step[] {
   const rng = opts.rng ?? Math.random;
   const W = Math.max(6, opts.targetW ?? 24);
+  const H = Math.max(6, opts.targetH ?? W);
   const D = Math.hypot(to.x - from.x, to.y - from.y);
   const out: Step[] = [];
   if (D < 1.5) { out.push({ x: to.x, y: to.y, sleepMs: 1000 / p.deviceHz }); return out; }
@@ -243,18 +262,26 @@ export function planMove(from: Point, to: Point, p: Persona, opts: PlanOpts = {}
   // silently blow past the cap.
   const id = log2(D / W + 1);
   const mtLo = Math.min(1700, Math.max(70, 40 + D * 0.6));
-  const mt = clamp((p.fittsA + p.fittsB * id) * (0.85 + 0.3 * rng()), mtLo, 1700);
+  const mt = clamp((p.fittsA + p.fittsB * id) * clamp(Math.exp(0.14 * gaussFrom(rng)), 0.7, 1.45), mtLo, 1700);
 
   // Submovement targets: primary lands near `to` with a small over/undershoot; corrections close the
   // residual error, each covering ~55–80% of what's left.
   const targets: Point[] = [];
+  let gaps: number[];
   if (D >= 40) {
-    const f = p.primaryFrac;
+    // Most reaches stop short and home in (primary at ~0.84–0.94 of D, never past the target); a share
+    // `overshootProb` (≈28%) fly PAST it by 2.5–7% of D (≥4 px) and come back — the human hook.
+    const ux = (to.x - from.x) / D, uy = (to.y - from.y) / D;
     const spread = Math.min(16, D * p.overshoot);
-    targets.push({
-      x: from.x + (to.x - from.x) * f + gaussFrom(rng) * spread,
-      y: from.y + (to.y - from.y) * f + gaussFrom(rng) * spread,
-    });
+    // Starting inside the target box (e.g. move→click on the same spot) there is nothing to overshoot.
+    // The draw is still consumed so the rng stream is unchanged.
+    const inside = Math.abs(to.x - from.x) <= W / 2 && Math.abs(to.y - from.y) <= H / 2;
+    const over = rng() < (p.overshootProb ?? 0.28) && !inside;
+    const along = over
+      ? D + clamp(D * lerp(0.025, 0.07, rng()), 4, 36)
+      : clamp(D * p.primaryFrac + gaussFrom(rng) * Math.min(8, spread * 0.5), D * 0.6, D - 1.5);
+    const perp = gaussFrom(rng) * spread * (over ? 0.5 : 1);
+    targets.push({ x: from.x + ux * along - uy * perp, y: from.y + uy * along + ux * perp });
     // 1 correction usually, occasionally 2 (a 3rd is rare) — keeps the corrective-submovement count
     // in the human 1–3 band rather than over-generating homing bumps.
     const nCorr = rng() < 0.08 * p.maxCorrections ? 2 : 1;
@@ -269,17 +296,22 @@ export function planMove(from: Point, to: Point, p: Persona, opts: PlanOpts = {}
   }
   targets.push({ x: to.x, y: to.y });
 
-  // Allocate MT: primary ~62%, remaining split across corrections (each shorter).
+  // Allocate MT. The motor re-planning gaps between submovements (40–120 ms) are part of the movement
+  // time, so they are drawn first and the submovements share what is left: the plan's TOTAL duration
+  // then follows the Fitts time (intercept ≈ fittsA, slope ≈ fittsB) instead of running ~100 ms over.
+  const nGaps = targets.length - 1;
+  gaps = [];
+  for (let i = 0; i < nGaps; i++) gaps.push(lerp(40, 120, rng()));
+  const moveMs = Math.max(mt * 0.55, mt - gaps.reduce((x, y) => x + y, 0));
   const segDur: number[] = [];
   if (targets.length === 1) {
     segDur.push(mt);
   } else {
     // Primary gets ~78% of the time (min-jerk peaks at its own mid-point ⇒ global peak lands ~0.35–0.4,
     // the human sweet spot slightly before the whole-gesture midpoint), corrections share the rest.
-    segDur.push(mt * 0.78);
-    const rest = mt * 0.22;
-    const nc = targets.length - 1;
-    for (let i = 0; i < nc; i++) segDur.push((rest / nc) * lerp(0.8, 1.2, rng()));
+    segDur.push(moveMs * 0.78);
+    const rest = moveMs * 0.22;
+    for (let i = 0; i < nGaps; i++) segDur.push((rest / nGaps) * lerp(0.8, 1.2, rng()));
   }
 
   const drift = { x: 0, y: 0 };
@@ -290,7 +322,7 @@ export function planMove(from: Point, to: Point, p: Persona, opts: PlanOpts = {}
     const b = targets[s];
     const last = s === targets.length - 1;
     t = sampleSubmove(out, a, b, Math.max(20, segDur[s]), p, rng, t, drift, jit, tremorPhase, last && !opts.settle);
-    if (!last && out.length) out[out.length - 1].sleepMs += lerp(40, 120, rng()); // motor re-planning gap
+    if (!last && out.length) out[out.length - 1].sleepMs += gaps[s]; // motor re-planning gap
     a = b;
   }
 
@@ -305,11 +337,12 @@ export function planMove(from: Point, to: Point, p: Persona, opts: PlanOpts = {}
   return out;
 }
 
-/** Grab/release dwell times (ms) for a held-button drag, drawn from the persona window. */
+/** Grab/release dwell times (ms) for a held-button drag: log-normal around the geometric middle of the
+ * persona window (σ 0.3), clamped to [min, 1.6·max] so the tail can run past the window. */
 export function dragDwell(p: Persona, rng: Rng = Math.random): { grabMs: number; releaseMs: number } {
   return {
-    grabMs: lerp(p.grabMinMs, p.grabMaxMs, rng()),
-    releaseMs: lerp(p.releaseMinMs, p.releaseMaxMs, rng()),
+    grabMs: clamp(logNormal(Math.sqrt(p.grabMinMs * p.grabMaxMs), 0.3, rng), p.grabMinMs, p.grabMaxMs * 1.6),
+    releaseMs: clamp(logNormal(Math.sqrt(p.releaseMinMs * p.releaseMaxMs), 0.3, rng), p.releaseMinMs, p.releaseMaxMs * 1.6),
   };
 }
 
@@ -318,6 +351,27 @@ export interface Box { x: number; y: number; width: number; height: number; }
 /** A human click point inside `box`: a 2D gaussian around center, nudged toward the approach side
  * (people undershoot toward where the cursor came from), clamped a couple px inside the edges. */
 export function clickPoint(box: Box, from: Point, p: Persona, rng: Rng = Math.random): Point {
+  // Already resting inside the target (a mouse.move onto it, then a click): people click where the
+  // cursor is instead of re-aiming within the box, with a small hand tremor of 1-3 px per axis so
+  // repeated clicks on one box never hit one identical pixel. A tremor that would leave the 2 px
+  // inset is reflected back inside; a result on the exact centre is nudged off it.
+  if (box.width >= 4 && box.height >= 4 &&
+      from.x >= box.x + 2 && from.x <= box.x + box.width - 2 && from.y >= box.y + 2 && from.y <= box.y + box.height - 2) {
+    const hix = box.x + box.width - 2, hiy = box.y + box.height - 2;
+    const jitter = (v: number, lo: number, hi: number): number => {
+      const mag = 1 + Math.floor(rng() * 3);
+      const dir = rng() < 0.5 ? -1 : 1;
+      let r = v + dir * mag;
+      if (r < lo || r > hi) r = v - dir * mag;
+      return clamp(r, lo, hi);
+    };
+    let x = jitter(from.x, box.x + 2, hix), y = jitter(from.y, box.y + 2, hiy);
+    const mx = box.x + box.width / 2, my = box.y + box.height / 2;
+    if (Math.round(x) === Math.round(mx) && Math.round(y) === Math.round(my)) {
+      x = x + 1 <= hix ? x + 1 : x - 1;
+    }
+    return { x, y };
+  }
   const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
   const dx = cx - from.x, dy = cy - from.y;
   const d = Math.hypot(dx, dy) || 1;
@@ -374,4 +428,115 @@ export function planAmbient(from: Point, vp: Viewport, p: Persona, ms: number, r
     cur = target;
   }
   return out;
+}
+
+// ------------------------------------------------------------------------------------------ wheel
+/** One native wheel event: deltas to send, then sleep `sleepMs` before the next (0 after the last). */
+export interface WheelEvent { dx: number; dy: number; sleepMs: number; }
+/** A wheel detent, in px (Chrome: 100 per notch on Windows and Linux at 100% scale). */
+export const WHEEL_NOTCH = 100;
+
+/** Plan a wheel gesture as a stream of notches: one event per 100 px (so deltaY is a notch multiple,
+ * 1–2 distinct values per gesture), log-normal gaps (median 47 ms, σ 0.5, clamp 16–300 ms), and the
+ * remainder on the LAST event. Vertical events first, then horizontal ones. */
+export function planWheel(dx: number, dy: number, rng: Rng = Math.random): WheelEvent[] {
+  const out: WheelEvent[] = [];
+  const axis = (total: number, vertical: boolean) => {
+    if (!total) return;
+    const n = Math.max(1, Math.round(Math.abs(total) / WHEEL_NOTCH));
+    const sign = Math.sign(total);
+    for (let i = 0; i < n; i++) {
+      const d = i === n - 1 ? total - sign * WHEEL_NOTCH * (n - 1) : sign * WHEEL_NOTCH;
+      out.push({ dx: vertical ? 0 : d, dy: vertical ? d : 0, sleepMs: clamp(logNormal(47, 0.5, rng), 16, 300) });
+    }
+  };
+  axis(dy, true);
+  axis(dx, false);
+  if (out.length) out[out.length - 1].sleepMs = 0;
+  return out;
+}
+
+// ----------------------------------------------------------------------------------------- typing
+// Compact keyboard-adjacency map for realistic fat-finger typos.
+const NEARBY: Record<string, string> = {
+  a: "sqwz", b: "vghn", c: "xdfv", d: "sfecx", e: "wrsdf", f: "dgrtcv",
+  g: "fhtyb", h: "gjybn", i: "ujko", j: "hkunm", k: "jloi", l: "kop",
+  m: "njk", n: "bhjm", o: "iklp", p: "ol", q: "wa", r: "edft",
+  s: "awedxz", t: "rfgy", u: "yhji", v: "cfgb", w: "qase", x: "zsdc",
+  y: "tghu", z: "asx",
+};
+/** A plausible fat-finger neighbour of `ch` (case preserved); `ch` itself when it has none. */
+export function nearbyKey(ch: string, rng: Rng = Math.random): string {
+  const n = NEARBY[ch.toLowerCase()];
+  if (!n) return ch;
+  const w = n[Math.floor(rng() * n.length)];
+  return ch === ch.toUpperCase() && ch !== ch.toLowerCase() ? w.toUpperCase() : w;
+}
+
+/** One keyboard event on a typing timeline (`at` = ms from the first event). */
+export interface TypeEvent { at: number; kind: "down" | "up"; key: string; }
+
+const SHIFT_SYMBOLS = '~!@#$%^&*()_+{}|:"<>?';
+/** True for a character the US layout types with Shift held (uppercase letters and the shifted row). */
+export function needsShift(key: string): boolean {
+  return key.length === 1 && (/[A-Z]/.test(key) || SHIFT_SYMBOLS.includes(key));
+}
+const LEFT_HAND = "qwertasdfgzxcvb12345`~!@#$%";
+const handOf = (k: string) => (LEFT_HAND.includes(k.toLowerCase()) ? 0 : 1);
+
+/**
+ * Plan typing `text` as key down/up events on ONE timeline (the caller plays it on the wall clock).
+ *  - down-to-down gap: log-normal, median 155 ms × bigram factor (same hand 1.15, hand change 0.9,
+ *    around a space 1.15) × the persona's `typeSpeed`, σ 0.55, clamp 45–2000 ms, plus a 6% chance of
+ *    a 250–800 ms thinking pause;
+ *  - dwell: `keyDwell` (log-normal, median ≈91 ms). A gap shorter than the previous key's dwell means
+ *    the next key goes down BEFORE the previous one is up (rollover, ≈15–20% of pairs);
+ *  - a 2% fat-finger typo (letter/digit) is typed, deleted with Backspace and retyped.
+ * Ordering invariants: keydowns are strictly in text order whatever the overlap; a repeated key never
+ * overlaps itself; a shifted character is bracketed by its own Shift down/up, and no other key is down
+ * while Shift is held (so a lowercase key can never be turned into an uppercase one by rollover).
+ */
+export function planTyping(text: string, p: Persona, rng: Rng = Math.random, opts: { typoRate?: number } = {}): TypeEvent[] {
+  const typoRate = opts.typoRate ?? 0.02;
+  const keys: { k: string; extra: number }[] = [];
+  for (const ch of Array.from(text)) {
+    if (/[a-zA-Z0-9]/.test(ch) && rng() < typoRate) {
+      keys.push({ k: nearbyKey(ch, rng), extra: 0 });
+      keys.push({ k: "Backspace", extra: lerp(120, 300, rng()) });
+      keys.push({ k: ch, extra: lerp(80, 200, rng()) });
+    } else keys.push({ k: ch, extra: 0 });
+  }
+  const ev: TypeEvent[] = [];
+  let lastDown = 0, lastUp = -1e9, shiftUntil = -1e9, prev: string | null = null;
+  const keyUp = new Map<string, number>();   // when each key was last released
+  for (const e of keys) {
+    const hold = keyDwell(p, rng);
+    let gap = 0;
+    if (prev !== null) {
+      const around = prev === " " || e.k === " ";
+      const f = around ? 1.15 : prev === "Backspace" || e.k === "Backspace" ? 1 : handOf(prev) === handOf(e.k) ? 1.15 : 0.9;
+      gap = clamp(logNormal(155 * f * (p.typeSpeed ?? 1.0), 0.55, rng), 45, 2000) + e.extra;
+      if (rng() < 0.06) gap += lerp(250, 800, rng());
+    }
+    let down = prev === null ? 0 : lastDown + gap;
+    // a key cannot go down again before its OWN previous release (+15 ms), adjacent or not ("banana")
+    const own = keyUp.get(e.k);
+    if (own !== undefined) down = Math.max(down, own + 15);
+    if (needsShift(e.k)) {
+      const lead = clamp(logNormal(40, 0.4, rng), 15, 120);
+      const sd = Math.max(down - lead, lastUp + 4, 0);   // Shift goes down only once every earlier key is up
+      down = sd + lead;
+      const up = down + hold;
+      const sUp = up + clamp(logNormal(35, 0.5, rng), 8, 150);
+      ev.push({ at: sd, kind: "down", key: "Shift" }, { at: down, kind: "down", key: e.k },
+        { at: up, kind: "up", key: e.k }, { at: sUp, kind: "up", key: "Shift" });
+      lastUp = sUp; shiftUntil = sUp; keyUp.set(e.k, up); keyUp.set("Shift", sUp);
+    } else {
+      down = Math.max(down, shiftUntil + 4);             // never down while a previous Shift is still held
+      ev.push({ at: down, kind: "down", key: e.k }, { at: down + hold, kind: "up", key: e.k });
+      lastUp = Math.max(lastUp, down + hold); keyUp.set(e.k, down + hold);
+    }
+    lastDown = down; prev = e.k;
+  }
+  return ev.map((v, i) => ({ v, i })).sort((a, b) => a.v.at - b.v.at || a.i - b.i).map((x) => x.v);
 }

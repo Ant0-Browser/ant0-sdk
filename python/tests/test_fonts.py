@@ -74,3 +74,45 @@ def test_apply_font_env_threads_pack_dir(monkeypatch, tmp_path):
     _fonts.apply_font_env(exe, pw, pack_dir=str(pack))
     conf = open(pw["env"]["FONTCONFIG_FILE"], encoding="utf-8").read()
     assert str(pack) in conf
+
+
+def _add_linux_template(fonts):
+    open(os.path.join(fonts, "fonts.conf.linux.template"), "w", encoding="utf-8").write(
+        "<fontconfig><!--linux--><dir>@FONTS_DIR@</dir><cachedir>@CACHE_DIR@</cachedir></fontconfig>"
+    )
+
+
+def test_linux_persona_renders_linux_template_to_own_file(monkeypatch, tmp_path):
+    monkeypatch.setattr(_fonts.sys, "platform", "linux")
+    exe, fonts = _make_bundle(tmp_path)
+    _add_linux_template(fonts)
+    env = _fonts.linux_font_env(exe, persona_os="linux")
+    assert env["FONTCONFIG_FILE"] == os.path.join(fonts, "fonts.generated.linux.conf")
+    conf = open(env["FONTCONFIG_FILE"], encoding="utf-8").read()
+    assert "<!--linux-->" in conf and "@FONTS_DIR@" not in conf and fonts in conf
+
+
+def test_windows_or_no_persona_keeps_default_template(monkeypatch, tmp_path):
+    monkeypatch.setattr(_fonts.sys, "platform", "linux")
+    exe, fonts = _make_bundle(tmp_path)
+    _add_linux_template(fonts)
+    for persona in (None, "windows"):
+        env = _fonts.linux_font_env(exe, persona_os=persona)
+        assert env["FONTCONFIG_FILE"] == os.path.join(fonts, "fonts.generated.conf")
+        assert "<!--linux-->" not in open(env["FONTCONFIG_FILE"], encoding="utf-8").read()
+
+
+def test_linux_persona_falls_back_when_linux_template_missing(monkeypatch, tmp_path):
+    monkeypatch.setattr(_fonts.sys, "platform", "linux")
+    exe, fonts = _make_bundle(tmp_path)
+    env = _fonts.linux_font_env(exe, persona_os="linux")
+    assert env["FONTCONFIG_FILE"] == os.path.join(fonts, "fonts.generated.conf")
+
+
+def test_apply_font_env_threads_persona_os(monkeypatch, tmp_path):
+    monkeypatch.setattr(_fonts.sys, "platform", "linux")
+    exe, fonts = _make_bundle(tmp_path)
+    _add_linux_template(fonts)
+    pw = {}
+    _fonts.apply_font_env(exe, pw, persona_os="linux")
+    assert pw["env"]["FONTCONFIG_FILE"].endswith("fonts.generated.linux.conf")

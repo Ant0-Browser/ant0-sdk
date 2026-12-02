@@ -53,7 +53,7 @@ export class PopulationModelError extends Error {
   }
 }
 
-function keyBytes(value: string, name: string): Buffer {
+export function keyBytes(value: string, name: string): Buffer {
   if (typeof value !== "string") throw new SdkTypeError("sdk.population_invalid", `${name} must be a string`);
   for (let index = 0; index < value.length; index += 1) {
     const unit = value.charCodeAt(index);
@@ -68,13 +68,13 @@ function keyBytes(value: string, name: string): Buffer {
   return Buffer.from(value, "utf8");
 }
 
-function u64be(value: number | bigint): Buffer {
+export function u64be(value: number | bigint): Buffer {
   const out = Buffer.alloc(8);
   out.writeBigUInt64BE(BigInt(value));
   return out;
 }
 
-function frame(value: Buffer): Buffer {
+export function frame(value: Buffer): Buffer {
   return Buffer.concat([u64be(value.length), value]);
 }
 
@@ -88,7 +88,7 @@ function seed(identityKey: string, deviceKey: string, modelVersion: string): Buf
 }
 
 /** SHA-256 counter DRBG: block i is SHA256(seed || u64be(i)); bytes are drawn in order. */
-class Drbg {
+export class Drbg {
   private readonly seed: Buffer;
   private counter = 0;
   private buffer = Buffer.alloc(0);

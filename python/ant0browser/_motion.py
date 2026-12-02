@@ -16,6 +16,7 @@ and CPython, so per-sample paths are statistically — not byte — identical ac
 from __future__ import annotations
 
 import math
+import os
 import random
 from dataclasses import dataclass
 from typing import Callable, Optional, Union
@@ -111,6 +112,11 @@ class Persona:
     click_hold_max_ms: float = 150.0
     key_dwell_min_ms: float = 45.0
     key_dwell_max_ms: float = 120.0
+    # Per-identity typing speed multiplier on the down-to-down gap (0.8 fast ... 1.3 slow) and the chance
+    # (0.2-0.36) that a reach of D >= 40 px overshoots the target and comes back. Drawn LAST in
+    # make_persona so every earlier field keeps its value for an existing seed.
+    type_speed: float = 1.0
+    overshoot_prob: float = 0.28
 
 
 def make_persona(seed: Optional[Union[str, int, float]] = None) -> Persona:
@@ -136,12 +142,33 @@ def make_persona(seed: Optional[Union[str, int, float]] = None) -> Persona:
     else:
         max_corrections = 2 if r() < 0.6 else 1
     approach_bias = (r() - 0.5) * 0.5
+    # drawn LAST so every field above keeps its value for an existing seed
+    type_speed = _lerp(0.8, 1.3, r())
+    overshoot_prob = _lerp(0.2, 0.36, r())
     return Persona(
         seed=seed_int, device_hz=device_hz, tremor_hz=tremor_hz, tremor_amp=tremor_amp,
         drift_amp=drift_amp, drift_tau=drift_tau, jitter=jitter, fitts_a=fitts_a, fitts_b=fitts_b,
         primary_frac=primary_frac, overshoot=overshoot, max_corrections=max_corrections,
-        approach_bias=approach_bias,
+        approach_bias=approach_bias, type_speed=type_speed, overshoot_prob=overshoot_prob,
     )
+
+
+def persona_rng(p: Persona) -> Rng:
+    """The persona-seeded stream every drawn quantity in the humanize path uses: mulberry32(seed ^ 0x5bd1e995)."""
+    return mulberry32((p.seed ^ 0x5BD1E995) & _MASK)
+
+
+def live_rng() -> Rng:
+    """The LIVE input stream: mulberry32 seeded from OS randomness (``os.urandom``), so playback
+    differs on every page/launch even for the same profile. Persona traits stay seeded (make_persona)."""
+    return mulberry32(int.from_bytes(os.urandom(4), "little"))
+
+
+def log_normal(median: float, sigma: float, rng: Optional[Rng] = None) -> float:
+    """Log-normal sample: ``median * exp(sigma * z)``."""
+    if rng is None:
+        rng = random.random
+    return median * math.exp(sigma * gauss_from(rng))
 
 
 # A Step is (x, y, sleep_ms): move the cursor to (x, y), then sleep sleep_ms before the next.
@@ -175,9 +202,15 @@ def _sample_submove(out, a, b, dur_ms, p: Persona, rng: Rng, t0, drift, jit, tre
     n = int(min(180, max(4, round(dur_ms / step_ms))))
     nx, ny = -dy / dist, dx / dist
     bow_sign = 1 if p.approach_bias >= 0 else -1
-    bow = bow_sign * (0.04 + abs(gauss_from(rng)) * 0.05) * min(dist, 260) * (0.5 + abs(p.approach_bias))
+    # Path bow: peak deviation from the chord is a log-normal fraction of the chord (median ~9.5%),
+    # NOT capped at a fixed pixel length. The second control point carries a random share k2 of the
+    # first one's offset (a cubic with offsets o1,o2 peaks at ~0.375*(o1+o2)); ``bow`` is solved to hit
+    # the drawn peak.
+    dev_frac = _clamp(log_normal(0.095, 0.5, rng), 0.015, 0.25)
+    k2 = _lerp(0.3, 1.1, rng())
+    bow = bow_sign * dev_frac * dist / (0.375 * (1 + k2))
     c1x, c1y = ax + dx * 0.33 + nx * bow, ay + dy * 0.33 + ny * bow
-    c2x, c2y = ax + dx * 0.66 + nx * bow, ay + dy * 0.66 + ny * bow
+    c2x, c2y = ax + dx * 0.66 + nx * bow * k2, ay + dy * 0.66 + ny * bow * k2
     t = t0
     for i in range(1, n + 1):
         e = min_jerk(i / n)
@@ -207,7 +240,8 @@ def _sample_submove(out, a, b, dur_ms, p: Persona, rng: Rng, t0, drift, jit, tre
     return t
 
 
-def plan_move(frm, to, p: Persona, target_w: float = 24.0, settle: bool = False, rng: Optional[Rng] = None):
+def plan_move(frm, to, p: Persona, target_w: float = 24.0, settle: bool = False, rng: Optional[Rng] = None,
+              target_h: Optional[float] = None):
     """Plan a free cursor move frm→to as a sum of minimum-jerk submovements (primary + corrections),
     Fitts-scaled duration and colored noise. Returns a list of (x, y, sleep_ms) tuples."""
     if rng is None:
@@ -215,6 +249,7 @@ def plan_move(frm, to, p: Persona, target_w: float = 24.0, settle: bool = False,
     fx, fy = frm
     tx, ty = to
     w = max(6.0, target_w)
+    h = max(6.0, target_h if target_h is not None else w)
     d = math.hypot(tx - fx, ty - fy)
     out: list = []
     if d < 1.5:
@@ -224,14 +259,23 @@ def plan_move(frm, to, p: Persona, target_w: float = 24.0, settle: bool = False,
     idv = _log2(d / w + 1)
     # floor capped at the 1700ms ceiling so a very long move can't invert the clamp (lo > hi).
     mt_lo = min(1700.0, max(70.0, 40.0 + d * 0.6))
-    mt = _clamp((p.fitts_a + p.fitts_b * idv) * (0.85 + 0.3 * rng()), mt_lo, 1700.0)
+    mt = _clamp((p.fitts_a + p.fitts_b * idv) * _clamp(math.exp(0.14 * gauss_from(rng)), 0.7, 1.45), mt_lo, 1700.0)
 
     targets = []
     if d >= 40:
-        f = p.primary_frac
+        # Most reaches stop short and home in (primary at ~0.84-0.94 of D, never past the target); a
+        # share ``overshoot_prob`` fly PAST it by 2.5-7% of D (>= 4 px) and come back.
+        ux, uy = (tx - fx) / d, (ty - fy) / d
         spread = min(16.0, d * p.overshoot)
-        targets.append((fx + (tx - fx) * f + gauss_from(rng) * spread,
-                        fy + (ty - fy) * f + gauss_from(rng) * spread))
+        # Starting inside the target box there is nothing to overshoot; the draw is still consumed.
+        inside = abs(tx - fx) <= w / 2 and abs(ty - fy) <= h / 2
+        over = rng() < p.overshoot_prob and not inside
+        if over:
+            along = d + _clamp(d * _lerp(0.025, 0.07, rng()), 4.0, 36.0)
+        else:
+            along = _clamp(d * p.primary_frac + gauss_from(rng) * min(8.0, spread * 0.5), d * 0.6, d - 1.5)
+        perp = gauss_from(rng) * spread * (0.5 if over else 1.0)
+        targets.append((fx + ux * along - uy * perp, fy + uy * along + ux * perp))
         n_corr = 2 if rng() < 0.08 * p.max_corrections else 1
         cur = targets[0]
         for _ in range(n_corr):
@@ -242,15 +286,19 @@ def plan_move(frm, to, p: Persona, target_w: float = 24.0, settle: bool = False,
             cur = nxt
     targets.append((tx, ty))
 
+    # The motor re-planning gaps between submovements (40-120 ms) are part of the movement time, so
+    # they are drawn first and the submovements share what is left (floor 0.55*mt).
+    n_gaps = len(targets) - 1
+    gaps = [_lerp(40, 120, rng()) for _ in range(n_gaps)]
+    move_ms = max(mt * 0.55, mt - sum(gaps))
     seg_dur = []
     if len(targets) == 1:
         seg_dur.append(mt)
     else:
-        seg_dur.append(mt * 0.78)
-        rest = mt * 0.22
-        nc = len(targets) - 1
-        for _ in range(nc):
-            seg_dur.append((rest / nc) * _lerp(0.8, 1.2, rng()))
+        seg_dur.append(move_ms * 0.78)
+        rest = move_ms * 0.22
+        for _ in range(n_gaps):
+            seg_dur.append((rest / n_gaps) * _lerp(0.8, 1.2, rng()))
 
     drift = [0.0, 0.0]
     jit = [0.0, 0.0]
@@ -263,7 +311,7 @@ def plan_move(frm, to, p: Persona, target_w: float = 24.0, settle: bool = False,
         t = _sample_submove(out, a, b, max(20.0, seg_dur[s]), p, rng, t, drift, jit, tremor_phase, last and not settle)
         if not last and out:
             x, y, sl = out[-1]
-            out[-1] = (x, y, sl + _lerp(40, 120, rng()))  # motor re-planning gap
+            out[-1] = (x, y, sl + gaps[s])  # motor re-planning gap
         a = b
 
     if settle:
@@ -275,24 +323,24 @@ def plan_move(frm, to, p: Persona, target_w: float = 24.0, settle: bool = False,
 
 
 def drag_dwell(p: Persona, rng: Optional[Rng] = None):
-    """(grab_ms, release_ms) for a held-button drag, from the persona window."""
+    """(grab_ms, release_ms) for a held-button drag: log-normal around the geometric middle of the
+    persona window (sigma 0.3), clamped to [min, 1.6*max] so the tail can run past the window."""
     if rng is None:
         rng = random.random
-    return (_lerp(p.grab_min_ms, p.grab_max_ms, rng()), _lerp(p.release_min_ms, p.release_max_ms, rng()))
+    grab = _clamp(log_normal(math.sqrt(p.grab_min_ms * p.grab_max_ms), 0.3, rng), p.grab_min_ms, p.grab_max_ms * 1.6)
+    rel = _clamp(log_normal(math.sqrt(p.release_min_ms * p.release_max_ms), 0.3, rng),
+                 p.release_min_ms, p.release_max_ms * 1.6)
+    return (grab, rel)
 
 
 def click_hold(p: Persona, rng: Optional[Rng] = None) -> float:
-    """A human mousedown->mouseup click hold (ms), right-skewed. Fixes the ~2 ms instant-press tell."""
-    if rng is None:
-        rng = random.random
-    return p.click_hold_min_ms + min(1.0, abs(gauss_from(rng)) * 0.5) * (p.click_hold_max_ms - p.click_hold_min_ms)
+    """A human mousedown->mouseup click hold (ms): log-normal 108*exp(0.45 z) clamped to 45-400."""
+    return _clamp(log_normal(108.0, 0.45, rng), 45.0, 400.0)
 
 
 def key_dwell(p: Persona, rng: Optional[Rng] = None) -> float:
-    """A human per-key keydown->keyup dwell (ms), right-skewed. Fixes the ~2-3 ms instant-keystroke tell."""
-    if rng is None:
-        rng = random.random
-    return p.key_dwell_min_ms + min(1.0, abs(gauss_from(rng)) * 0.45) * (p.key_dwell_max_ms - p.key_dwell_min_ms)
+    """A human per-key keydown->keyup dwell (ms): log-normal, median ~91, clamped to 40-400."""
+    return _clamp(log_normal(91.0, 0.36, rng), 40.0, 400.0)
 
 
 def click_point(box, frm, p: Persona, rng: Optional[Rng] = None):
@@ -300,6 +348,28 @@ def click_point(box, frm, p: Persona, rng: Optional[Rng] = None):
     nudged toward the approach side (undershoot), clamped a couple px inside the edges."""
     if rng is None:
         rng = random.random
+    # Already resting inside the target (a mouse.move onto it, then a click): people click where the
+    # cursor is instead of re-aiming within the box, with a small hand tremor of 1-3 px per axis so
+    # repeated clicks on one box never hit one identical pixel. A tremor that would leave the 2 px
+    # inset is reflected back inside; a result on the exact centre is nudged off it.
+    if (box["width"] >= 4 and box["height"] >= 4
+            and box["x"] + 2 <= frm[0] <= box["x"] + box["width"] - 2
+            and box["y"] + 2 <= frm[1] <= box["y"] + box["height"] - 2):
+        hix, hiy = box["x"] + box["width"] - 2, box["y"] + box["height"] - 2
+
+        def jitter(v, lo, hi):
+            mag = 1 + math.floor(rng() * 3)
+            d = -1 if rng() < 0.5 else 1
+            r = v + d * mag
+            if r < lo or r > hi:
+                r = v - d * mag
+            return _clamp(r, lo, hi)
+
+        x, y = jitter(frm[0], box["x"] + 2, hix), jitter(frm[1], box["y"] + 2, hiy)
+        mx, my = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        if math.floor(x + 0.5) == math.floor(mx + 0.5) and math.floor(y + 0.5) == math.floor(my + 0.5):
+            x = x + 1 if x + 1 <= hix else x - 1
+        return (x, y)
     cx = box["x"] + box["width"] / 2
     cy = box["y"] + box["height"] / 2
     dx, dy = cx - frm[0], cy - frm[1]
@@ -347,3 +417,156 @@ def plan_ambient(frm, viewport, p: Persona, ms: float, rng: Optional[Rng] = None
             elapsed += step_ms
         cur = target
     return out
+
+
+# ------------------------------------------------------------------------------------------ wheel
+WHEEL_NOTCH = 100  # a wheel detent in px (Chrome: 100 per notch on Windows and Linux at 100% scale)
+
+
+@dataclass
+class WheelEvent:
+    """One native wheel event: deltas to send, then sleep ``sleep_ms`` before the next (0 after the last)."""
+
+    dx: float
+    dy: float
+    sleep_ms: float
+
+
+def plan_wheel(dx: float, dy: float, rng: Optional[Rng] = None):
+    """Plan a wheel gesture as a stream of notches: one event per 100 px (so the delta is a notch
+    multiple, 1-2 distinct values per gesture), log-normal gaps (median 47 ms, sigma 0.5, clamp
+    16-300 ms) and the remainder on the LAST event. Vertical events first, then horizontal ones."""
+    if rng is None:
+        rng = random.random
+    out: list = []
+
+    def axis(total: float, vertical: bool) -> None:
+        if not total:
+            return
+        n = max(1, _js_round(abs(total) / WHEEL_NOTCH))
+        sign = 1 if total > 0 else -1
+        for i in range(n):
+            d = total - sign * WHEEL_NOTCH * (n - 1) if i == n - 1 else sign * WHEEL_NOTCH
+            out.append(WheelEvent(0 if vertical else d, d if vertical else 0,
+                                  _clamp(log_normal(47.0, 0.5, rng), 16.0, 300.0)))
+
+    axis(dy, True)
+    axis(dx, False)
+    if out:
+        out[-1].sleep_ms = 0
+    return out
+
+
+# ----------------------------------------------------------------------------------------- typing
+# Compact keyboard-adjacency map for realistic fat-finger typos.
+_NEARBY = {
+    "a": "sqwz", "b": "vghn", "c": "xdfv", "d": "sfecx", "e": "wrsdf", "f": "dgrtcv",
+    "g": "fhtyb", "h": "gjybn", "i": "ujko", "j": "hkunm", "k": "jloi", "l": "kop",
+    "m": "njk", "n": "bhjm", "o": "iklp", "p": "ol", "q": "wa", "r": "edft",
+    "s": "awedxz", "t": "rfgy", "u": "yhji", "v": "cfgb", "w": "qase", "x": "zsdc",
+    "y": "tghu", "z": "asx",
+}
+
+
+def nearby_key(ch: str, rng: Optional[Rng] = None) -> str:
+    """A plausible fat-finger neighbour of ``ch`` (case preserved); ``ch`` itself when it has none."""
+    if rng is None:
+        rng = random.random
+    n = _NEARBY.get(ch.lower())
+    if not n:
+        return ch
+    w = n[int(math.floor(rng() * len(n)))]
+    return w.upper() if (ch == ch.upper() and ch != ch.lower()) else w
+
+
+@dataclass
+class TypeEvent:
+    """One keyboard event on a typing timeline (``at`` = ms from the first event)."""
+
+    at: float
+    kind: str  # "down" | "up"
+    key: str
+
+
+_SHIFT_SYMBOLS = '~!@#$%^&*()_+{}|:"<>?'
+
+
+def needs_shift(key: str) -> bool:
+    """True for a character the US layout types with Shift held (uppercase letters and the shifted row)."""
+    return len(key) == 1 and (("A" <= key <= "Z") or key in _SHIFT_SYMBOLS)
+
+
+_LEFT_HAND = "qwertasdfgzxcvb12345`~!@#$%"
+
+
+def _hand_of(k: str) -> int:
+    return 0 if k.lower() in _LEFT_HAND else 1
+
+
+def plan_typing(text: str, p: Persona, rng: Optional[Rng] = None, typo_rate: float = 0.02):
+    """Plan typing ``text`` as key down/up events on ONE timeline (the caller plays it on the wall clock).
+
+    * down-to-down gap: log-normal, median 155 ms x bigram factor (same hand 1.15, hand change 0.9,
+      around a space 1.15, around Backspace 1) x the persona's ``type_speed``, sigma 0.55, clamp
+      45-2000 ms, plus a 6% chance of a 250-800 ms thinking pause;
+    * dwell: ``key_dwell`` (log-normal, median ~91 ms). A gap shorter than the previous key's dwell
+      means the next key goes down BEFORE the previous one is up (rollover, ~15-20% of pairs);
+    * a 2% fat-finger typo (letter/digit) is typed, deleted with Backspace and retyped.
+
+    Ordering invariants: keydowns are strictly in text order whatever the overlap; a repeated key never
+    overlaps itself; a shifted character is bracketed by its own Shift down/up, and no other key is down
+    while Shift is held (a lowercase key can never be turned into an uppercase one by rollover)."""
+    if rng is None:
+        rng = random.random
+    keys: list = []  # (key, extra_ms)
+    for ch in text:
+        if ch.isascii() and ch.isalnum() and rng() < typo_rate:
+            keys.append((nearby_key(ch, rng), 0.0))
+            keys.append(("Backspace", _lerp(120, 300, rng())))
+            keys.append((ch, _lerp(80, 200, rng())))
+        else:
+            keys.append((ch, 0.0))
+    ev: list = []
+    last_down = 0.0
+    last_up = -1e9
+    shift_until = -1e9
+    prev: Optional[str] = None
+    key_up: dict = {}  # when each key was last released
+    for k, extra in keys:
+        hold = key_dwell(p, rng)
+        gap = 0.0
+        if prev is not None:
+            around = prev == " " or k == " "
+            if around:
+                f = 1.15
+            elif prev == "Backspace" or k == "Backspace":
+                f = 1.0
+            else:
+                f = 1.15 if _hand_of(prev) == _hand_of(k) else 0.9
+            gap = _clamp(log_normal(155.0 * f * p.type_speed, 0.55, rng), 45.0, 2000.0) + extra
+            if rng() < 0.06:
+                gap += _lerp(250, 800, rng())
+        down = 0.0 if prev is None else last_down + gap
+        # a key cannot go down again before its OWN previous release (+15 ms), adjacent or not ("banana")
+        if k in key_up:
+            down = max(down, key_up[k] + 15)
+        if needs_shift(k):
+            lead = _clamp(log_normal(40.0, 0.4, rng), 15.0, 120.0)
+            sd = max(down - lead, last_up + 4, 0.0)  # Shift goes down only once every earlier key is up
+            down = sd + lead
+            up = down + hold
+            s_up = up + _clamp(log_normal(35.0, 0.5, rng), 8.0, 150.0)
+            ev.extend([TypeEvent(sd, "down", "Shift"), TypeEvent(down, "down", k),
+                       TypeEvent(up, "up", k), TypeEvent(s_up, "up", "Shift")])
+            last_up = s_up
+            shift_until = s_up
+            key_up[k] = up
+            key_up["Shift"] = s_up
+        else:
+            down = max(down, shift_until + 4)  # never down while a previous Shift is still held
+            ev.extend([TypeEvent(down, "down", k), TypeEvent(down + hold, "up", k)])
+            last_up = max(last_up, down + hold)
+            key_up[k] = down + hold
+        last_down = down
+        prev = k
+    return sorted(ev, key=lambda e: e.at)  # stable: ties keep emission order

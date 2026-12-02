@@ -18,16 +18,20 @@ def test_empty_string_is_also_off():
     assert kw == {}
 
 
-def test_hlsl_sets_the_variable():
+def test_hlsl_warns_and_does_not_set_the_variable(capsys):
+    # ant0.14 has no implementation of the variable, so setting it would only pretend it worked.
     kw = {}
     apply_shader_dialect("hlsl", kw)
-    assert kw["env"][ENV_VAR] == "hlsl"
+    assert kw == {}
+    err = capsys.readouterr().err
+    assert "[shader-dialect-no-effect]" in err and "no effect" in err
 
 
-def test_value_is_normalised():
-    kw = {}
-    apply_shader_dialect("  HLSL  ", kw)
-    assert kw["env"][ENV_VAR] == "hlsl"
+def test_quiet_and_no_warn_suppress_the_warning(capsys, monkeypatch):
+    apply_shader_dialect("  HLSL  ", {}, quiet=True)
+    monkeypatch.setenv("ANT0_BROWSER_NO_WARN", "1")
+    apply_shader_dialect("hlsl", {})
+    assert capsys.readouterr().err == ""
 
 
 def test_unknown_dialect_is_rejected():
@@ -35,23 +39,6 @@ def test_unknown_dialect_is_rejected():
     # engine kept reporting the honest dialect.
     with pytest.raises(ValueError):
         apply_shader_dialect("glsl", {})
-
-
-def test_existing_env_is_preserved(monkeypatch):
-    # Must not clobber what apply_font_env (or the caller) already put there.
-    kw = {"env": {"FONTCONFIG_FILE": "/tmp/fonts.conf"}}
-    apply_shader_dialect("hlsl", kw)
-    assert kw["env"]["FONTCONFIG_FILE"] == "/tmp/fonts.conf"
-    assert kw["env"][ENV_VAR] == "hlsl"
-
-
-def test_process_env_is_the_base(monkeypatch):
-    # Playwright REPLACES the child env when env= is set, so the parent environment has to be
-    # carried over or setting this option would strip PATH from the browser process.
-    monkeypatch.setenv("ANT0_TEST_MARKER", "1")
-    kw = {}
-    apply_shader_dialect("hlsl", kw)
-    assert kw["env"]["ANT0_TEST_MARKER"] == "1"
 
 
 def test_env_var_name_is_the_one_the_engine_reads():

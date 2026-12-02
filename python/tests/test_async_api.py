@@ -36,10 +36,16 @@ class _FakeMouse:
 
 class _FakeKeyboard:
     def __init__(self):
-        self.typed, self.presses = [], []
+        self.typed, self.presses, self.downs, self.ups = [], [], [], []
 
     async def type(self, ch, **k):
         self.typed.append(ch)
+
+    async def down(self, key):
+        self.downs.append(key)
+
+    async def up(self, key):
+        self.ups.append(key)
 
     async def press(self, combo, **k):
         self.presses.append(combo)
@@ -127,9 +133,10 @@ async def test_humanize_typing_is_per_character_not_paste():
     page = _FakePage()
     await attach_humanize(None, page, humanize=True)
     await page.fill("#email", "abc")
-    # per-character key events — now via keyboard.press so each key has a keydown->keyup DWELL
-    # (keyboard.type has no hold). Intent unchanged: one key per char, not a bulk paste.
-    assert [p for p in page.keyboard.presses if p in ("a", "b", "c")] == ["a", "b", "c"]
+    # per-character key events — now a key down/up timeline (keyboard.down/up) so keys have a real
+    # dwell and can overlap. Intent unchanged: one key per char, not a bulk paste.
+    assert [p for p in page.keyboard.downs if p in ("a", "b", "c")] == ["a", "b", "c"]
+    assert sorted(page.keyboard.ups) == sorted(page.keyboard.downs)   # nothing left held
     assert page.fill_fallback == []                       # native bulk fill (paste) NOT used
     assert "ControlOrMeta+a" in page.keyboard.presses     # field cleared first
     assert page.loc.clicked == 1                           # field focused via a click

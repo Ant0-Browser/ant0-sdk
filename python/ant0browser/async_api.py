@@ -29,7 +29,7 @@ import time
 
 from . import (
     _guard, _headed_no_viewport, _headless_geometry_kwargs, _prepare, _release_runtime_pin,
-    _resolve_identity_option, _take_internal, _take_persona_tmp,
+    _resolve_identity_option, _take_internal, _take_persona_os, _take_persona_tmp,
 )
 from ._profile_file import (
     cleanup_persona_temp_dir, cleanup_when_closed, install_signal_cleanup, remove_stale_persona_file,
@@ -294,6 +294,7 @@ async def _launch_incognito(**kwargs):
     quiet = kwargs.get("quiet", False)  # _prepare pops it; the feature-default fallback warning honours it
     exe, args, pw_kwargs, humanize, show_cursor, seed = await _prepare_async(kwargs)
     native_identity, dpr, font_pack, runtime_release = _take_internal(pw_kwargs)
+    persona_os = _take_persona_os(pw_kwargs)
     persona_tmp = _take_persona_tmp(pw_kwargs)
     if persona_tmp:
         install_signal_cleanup()  # _prepare ran in a worker thread, which cannot install a signal handler
@@ -301,8 +302,8 @@ async def _launch_incognito(**kwargs):
     browser = None
     try:
         try:
-            await asyncio.to_thread(apply_font_env, exe, pw_kwargs, font_pack)  # Linux: FONTCONFIG_FILE -> real font pack (or clones)
-            apply_shader_dialect(shader_dialect, pw_kwargs)  # after fonts: that helper rebuilds the env
+            await asyncio.to_thread(apply_font_env, exe, pw_kwargs, font_pack, persona_os)  # Linux: FONTCONFIG_FILE -> real font pack (or clones)
+            apply_shader_dialect(shader_dialect, pw_kwargs, quiet=quiet)  # after fonts: that helper rebuilds the env
             headed = _headed_no_viewport(pw_kwargs)  # launch() takes no viewport kwarg -> wrap new_page/context
             # Headless: screen.* rides on new_page/new_context with the viewport (see _geometry).
             geom = None if headed else (
@@ -366,6 +367,7 @@ async def launch_persistent_context(user_data_dir, **kwargs):
     quiet = kwargs.get("quiet", False)  # _prepare pops it; the feature-default fallback warning honours it
     exe, args, pw_kwargs, humanize, show_cursor, seed = await _prepare_async(kwargs)
     native_identity, dpr, font_pack, runtime_release = _take_internal(pw_kwargs)
+    persona_os = _take_persona_os(pw_kwargs)
     persona_tmp = _take_persona_tmp(pw_kwargs)
     if persona_tmp:
         install_signal_cleanup()  # _prepare ran in a worker thread, which cannot install a signal handler
@@ -373,8 +375,8 @@ async def launch_persistent_context(user_data_dir, **kwargs):
     context = None
     try:
         try:
-            await asyncio.to_thread(apply_font_env, exe, pw_kwargs, font_pack)  # Linux: FONTCONFIG_FILE -> real font pack (or clones)
-            apply_shader_dialect(shader_dialect, pw_kwargs)  # after fonts: that helper rebuilds the env
+            await asyncio.to_thread(apply_font_env, exe, pw_kwargs, font_pack, persona_os)  # Linux: FONTCONFIG_FILE -> real font pack (or clones)
+            apply_shader_dialect(shader_dialect, pw_kwargs, quiet=quiet)  # after fonts: that helper rebuilds the env
             geom = None
             headed = _headed_no_viewport(pw_kwargs)
             if headed:  # no_viewport IS a valid persistent-context option

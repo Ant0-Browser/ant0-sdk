@@ -121,3 +121,52 @@ describe("font cache directory", () => {
     }
   });
 });
+
+describe("linuxFontEnv persona OS", () => {
+  const addLinuxTemplate = (fonts: string) =>
+    writeFileSync(
+      join(fonts, "fonts.conf.linux.template"),
+      "<fontconfig><!--linux--><dir>@FONTS_DIR@</dir><cachedir>@CACHE_DIR@</cachedir></fontconfig>",
+    );
+
+  it("a Linux persona renders the Linux template to its own generated file", () => {
+    withPlatform("linux", () => {
+      const { exe, fonts } = makeBundle();
+      addLinuxTemplate(fonts);
+      const env = linuxFontEnv(exe, undefined, "linux");
+      expect(env.FONTCONFIG_FILE).toBe(join(fonts, "fonts.generated.linux.conf"));
+      const conf = readFileSync(env.FONTCONFIG_FILE, "utf8");
+      expect(conf).toContain("<!--linux-->");
+      expect(conf).not.toContain("@FONTS_DIR@");
+      expect(conf).toContain(fonts);
+    });
+  });
+
+  it("a Windows persona or none keeps the default template", () => {
+    withPlatform("linux", () => {
+      const { exe, fonts } = makeBundle();
+      addLinuxTemplate(fonts);
+      for (const os of [undefined, "windows"]) {
+        const env = linuxFontEnv(exe, undefined, os);
+        expect(env.FONTCONFIG_FILE).toBe(join(fonts, "fonts.generated.conf"));
+        expect(readFileSync(env.FONTCONFIG_FILE, "utf8")).not.toContain("<!--linux-->");
+      }
+    });
+  });
+
+  it("falls back to the default template when the Linux one is missing", () => {
+    withPlatform("linux", () => {
+      const { exe, fonts } = makeBundle();
+      expect(linuxFontEnv(exe, undefined, "linux").FONTCONFIG_FILE).toBe(join(fonts, "fonts.generated.conf"));
+    });
+  });
+
+  it("fontLaunchEnv threads the persona OS", () => {
+    withPlatform("linux", () => {
+      const { exe, fonts } = makeBundle();
+      addLinuxTemplate(fonts);
+      const env = fontLaunchEnv(exe, undefined, undefined, "linux")!;
+      expect(env.FONTCONFIG_FILE).toBe(join(fonts, "fonts.generated.linux.conf"));
+    });
+  });
+});

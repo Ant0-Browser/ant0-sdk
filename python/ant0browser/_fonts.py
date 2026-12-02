@@ -61,13 +61,18 @@ def _pack_conf(pack_dir, clones_dir, cache_dir):
     )
 
 
-def linux_font_env(exe_path, pack_dir=None):
+def linux_font_env(exe_path, pack_dir=None, persona_os=None):
     """Return ``{"FONTCONFIG_FILE": ...}`` on Linux (pack mode if ``pack_dir`` given, else clone
-    mode from the bundled template), or ``{}`` when there is nothing to wire."""
+    mode from the bundled template), or ``{}`` when there is nothing to wire.
+
+    In clone mode a Linux persona (``persona_os == "linux"``) gets ``fonts.conf.linux.template``,
+    written to its own ``fonts.generated.linux.conf``; an engine without that template keeps the default."""
     if sys.platform != "linux":
         return {}
     clones_dir = os.path.join(os.path.dirname(exe_path), "fonts")
-    template = os.path.join(clones_dir, "fonts.conf.template")
+    linux_template = os.path.join(clones_dir, "fonts.conf.linux.template")
+    want_linux = isinstance(persona_os, str) and persona_os.strip().lower() == "linux" and os.path.isfile(linux_template)
+    template = linux_template if want_linux else os.path.join(clones_dir, "fonts.conf.template")
     try:
         cache_dir = _cache_dir()
         if pack_dir and os.path.isdir(pack_dir):
@@ -81,7 +86,7 @@ def linux_font_env(exe_path, pack_dir=None):
         with open(template, "r", encoding="utf-8") as fh:
             conf = fh.read()
         conf = conf.replace("@FONTS_DIR@", clones_dir).replace("@CACHE_DIR@", cache_dir)
-        conf_path = os.path.join(clones_dir, "fonts.generated.conf")
+        conf_path = os.path.join(clones_dir, "fonts.generated.linux.conf" if want_linux else "fonts.generated.conf")
         with open(conf_path, "w", encoding="utf-8") as fh:
             fh.write(conf)
         return {"FONTCONFIG_FILE": conf_path}
@@ -89,13 +94,13 @@ def linux_font_env(exe_path, pack_dir=None):
         return {}  # never block a launch on font wiring
 
 
-def apply_font_env(exe_path, pw_kwargs, pack_dir=None):
+def apply_font_env(exe_path, pw_kwargs, pack_dir=None, persona_os=None):
     """Merge the FONTCONFIG_FILE (pack or clones) into ``pw_kwargs['env']`` for Playwright's launch.
 
     Playwright replaces the child env when ``env`` is set, so we include ``os.environ`` too.
     Precedence: os.environ < font wiring < caller-supplied env. No-op when there's nothing to add.
     """
-    font_env = linux_font_env(exe_path, pack_dir)
+    font_env = linux_font_env(exe_path, pack_dir, persona_os)
     user_env = pw_kwargs.get("env")
     if not font_env and not user_env:
         return

@@ -138,7 +138,7 @@ def test_drag_dwell_produces_human_grab_release_windows():
     for k in range(50):
         grab_ms, release_ms = drag_dwell(p, mulberry32(k))
         assert grab_ms >= p.grab_min_ms
-        assert grab_ms <= p.grab_max_ms
+        assert grab_ms <= p.grab_max_ms * 1.6   # log-normal tail may pass the window (was a uniform draw in-window)
         assert release_ms >= p.release_min_ms
 
 
@@ -176,6 +176,41 @@ def test_click_point_stays_inside_the_box():
         assert py <= box["y"] + box["height"] - 2
 
 
+def test_click_point_tremors_around_the_current_point_inside_the_box():
+    p = make_persona("cp")
+    box = {"x": 100, "y": 100, "width": 40, "height": 40}
+    seen = set()
+    for k in range(200):
+        px, py = click_point(box, (121, 117), p, mulberry32(k))
+        # 1-3 px per axis; only the centre nudge (+/-1 px on x) can bring x back to 0 or to 4
+        assert abs(px - 121) <= 4
+        assert 1 <= abs(py - 117) <= 3
+        seen.add((px, py))
+    assert len(seen) > 8
+
+
+def test_click_point_never_the_exact_centre_with_the_cursor_on_it():
+    p = make_persona("cp")
+    box = {"x": 100, "y": 100, "width": 40, "height": 40}
+    for frm in ((120, 120), (121, 119), (119, 121)):
+        for k in range(300):
+            px, py = click_point(box, frm, p, mulberry32(k))
+            assert (px, py) != (120, 120)
+            assert 102 <= px <= 138
+            assert 102 <= py <= 138
+
+
+def test_click_point_edge_band_and_inset_stay_inside():
+    p = make_persona("cp")
+    box = {"x": 100, "y": 100, "width": 40, "height": 40}
+    px, _ = click_point(box, (101, 120), p, mulberry32(3))
+    assert px >= 102
+    for k in range(100):
+        ex, ey = click_point(box, (102, 138), p, mulberry32(k))
+        assert ex >= 102 and ey <= 138
+        assert (ex, ey) != (102, 138)
+
+
 # --- plan_ambient ----------------------------------------------------------------------------------
 
 def test_plan_ambient_produces_entropy_within_viewport():
@@ -188,3 +223,38 @@ def test_plan_ambient_produces_entropy_within_viewport():
     # distinct positions (real entropy, not a frozen cursor)
     distinct = {f"{round(s[0])},{round(s[1])}" for s in steps}
     assert len(distinct) > 20
+
+
+def _max_along(steps, frm, to):
+    d = math.hypot(to[0] - frm[0], to[1] - frm[1])
+    ux, uy = (to[0] - frm[0]) / d, (to[1] - frm[1]) / d
+    return d, max((s[0] - frm[0]) * ux + (s[1] - frm[1]) * uy for s in steps)
+
+
+def test_no_overshoot_from_inside_target_but_still_from_outside():
+    p = make_persona("ovr")
+    p.overshoot_prob = 1.0
+    to = (500.0, 300.0)
+    inside = outside = 0
+    for s in range(1, 41):
+        d, m = _max_along(plan_move((440.0, 300.0), to, p, target_w=130, rng=mulberry32(s)), (440.0, 300.0), to)
+        inside += m > d + 3
+        d, m = _max_along(plan_move((400.0, 300.0), to, p, target_w=80, rng=mulberry32(s)), (400.0, 300.0), to)
+        outside += m > d + 3
+    assert inside == 0 and outside > 30
+
+
+def test_target_h_and_default_overshoot_rate_unchanged():
+    p = make_persona("ovr2")
+    p.overshoot_prob = 1.0
+    to, frm = (500.0, 300.0), (500.0, 360.0)
+    d, m = _max_along(plan_move(frm, to, p, target_w=80, target_h=130, rng=mulberry32(3)), frm, to)
+    assert m < d + 3
+    d, m = _max_along(plan_move(frm, to, p, target_w=80, target_h=20, rng=mulberry32(3)), frm, to)
+    assert m > d + 3
+    q = make_persona("ovr3")
+    n, over = 600, 0
+    for s in range(1, n + 1):
+        d, m = _max_along(plan_move((100.0, 100.0), (600.0, 300.0), q, rng=mulberry32(s)), (100.0, 100.0), (600.0, 300.0))
+        over += m > d + 3
+    assert 0.15 < over / n < 0.4

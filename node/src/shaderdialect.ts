@@ -8,17 +8,18 @@
  * query alone — rendering is untouched, and the result is byte-identical to what the Windows build
  * reports.
  *
- * OFF unless asked for. The re-translation is a different code path from the one that rendered, so
- * a shader the Vulkan backend accepts but the HLSL translator rejects falls back to the honest
- * SPIR-V for that shader. It is for callers who actually hit this check, not a default.
- *
- * Delivered as an environment variable because the code lives in the GPU process, which does not
- * receive the fingerprint switches.
- *
- * Requires an engine built with the option; older binaries ignore the variable.
+ * NO EFFECT ON ENGINE ant0.14: no engine release implements `ANT0_BROWSER_SHADER_DIALECT` yet, so the
+ * SDK accepts `"hlsl"`, prints a warning that it does nothing, and does not set the variable. The
+ * reported shader dialect stays the honest backend's. An unknown value still throws.
  */
 
 import { SdkInputError } from "./errors.js";
+
+/** Code of the warning printed when `shaderDialect: "hlsl"` is given (same in the Python SDK). */
+export const SHADER_DIALECT_NO_EFFECT_CODE = "shader-dialect-no-effect";
+export const SHADER_DIALECT_NO_EFFECT_MESSAGE =
+  'shaderDialect "hlsl" has no effect on this engine (ant0.14 does not implement it), so the shader ' +
+  "dialect the page reads stays the real backend's. The option is accepted and ignored.";
 
 export const SHADER_DIALECT_ENV = "ANT0_BROWSER_SHADER_DIALECT";
 
@@ -28,10 +29,12 @@ export type ShaderDialect = "hlsl";
 const VALID: readonly string[] = ["hlsl"];
 
 /**
- * Fold `ANT0_BROWSER_SHADER_DIALECT` into a launch env.
+ * Validate `shaderDialect` for a launch env.
  *
- * Returns `baseEnv` untouched when no dialect is requested — including `undefined`, so the default
- * Playwright env is preserved rather than being replaced by a copy of `process.env`.
+ * Returns `baseEnv` untouched in every valid case — including `undefined`, so the default
+ * Playwright env is preserved rather than being replaced by a copy of `process.env`. For "hlsl" the
+ * variable is NOT set (the engine has no implementation); a warning is printed unless `quiet` or
+ * ANT0_BROWSER_NO_WARN.
  *
  * Throws on an unknown dialect rather than ignoring it: a typo would otherwise look like it worked
  * while the engine kept reporting the honest dialect.
@@ -39,6 +42,7 @@ const VALID: readonly string[] = ["hlsl"];
 export function withShaderDialect(
   dialect: string | undefined,
   baseEnv: Record<string, string | undefined> | undefined,
+  quiet?: boolean,
 ): Record<string, string | undefined> | undefined {
   if (!dialect) return baseEnv;
   const value = String(dialect).trim().toLowerCase();
@@ -47,9 +51,7 @@ export function withShaderDialect(
       `shaderDialect must be one of ${VALID.join(", ")} (got ${JSON.stringify(dialect)})`,
     );
   }
-  const src = baseEnv ?? process.env;
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(src)) if (v !== undefined) out[k] = v;
-  out[SHADER_DIALECT_ENV] = value;
-  return out;
+  if (!quiet && !process.env.ANT0_BROWSER_NO_WARN)
+    process.stderr.write(`ant0-browser: warning: [${SHADER_DIALECT_NO_EFFECT_CODE}] ${SHADER_DIALECT_NO_EFFECT_MESSAGE}\n`);
+  return baseEnv;
 }

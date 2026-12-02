@@ -107,7 +107,7 @@ describe("launch-time safety net", () => {
     };
     const launch = (root: string, ids: string, extra: Record<string, unknown> = {}) =>
       (prepareIdentityOptions({
-        identity: { mode: "synthetic", key: "acct-1", modelDirectory: root, identityDirectory: ids },
+        identity: { mode: "synthetic", key: "acct-1", os: "windows", modelDirectory: root, identityDirectory: ids },
         overrides: extra,
       }).options as any).fingerprintProfile;
 
@@ -129,7 +129,7 @@ describe("launch-time safety net", () => {
       const { root, identities } = setup();
       const enc = (extra: Record<string, unknown>) => {
         const o = prepareIdentityOptions({
-          identity: { mode: "synthetic", key: "acct-1", modelDirectory: root, identityDirectory: identities },
+          identity: { mode: "synthetic", key: "acct-1", os: "windows", modelDirectory: root, identityDirectory: identities },
           overrides: extra,
         }).options as any;
         return o;

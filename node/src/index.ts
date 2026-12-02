@@ -29,6 +29,7 @@ import { prepareIdentityOptions, type Identity } from "./identity.js";
 import { installHumanize, installHumanizeOnContext, type HumanizeOptions } from "./humanize.js";
 import {
   FIRST_RUN_HYGIENE_ARGS,
+  headfulArgs,
   defaultStartUrlArgs,
   extensionArgs,
   resolveProxy,
@@ -50,7 +51,7 @@ import {
 } from "./launchopts.js";
 import { RELEASE, platformRelease } from "./release.js";
 import { fetchWidevine, seedWidevine, widevineArgs } from "./widevine.js";
-import { emitCoherenceWarnings, gpuHostMissingFor } from "./warnings.js";
+import { emitCoherenceWarnings, gpuHostMissingFor, applySoftwareGpuDefault } from "./warnings.js";
 import { removeOwnDir, stopChild, track, untrack, type Tracked } from "./cleanup.js";
 import { installedEngineVersion as readInstalledEngineVersion } from "./launch-ticket.js";
 import { fontLaunchEnv } from "./fonts.js";
@@ -256,16 +257,12 @@ interface EphemeralProfileOption {
 
 /** Opt-in shader-dialect reporting (see ./shaderdialect.ts). */
 interface ShaderDialectOption {
-  /** Report ANGLE's translated shader in this dialect for
+  /** Reserved: report ANGLE's translated shader in this dialect for
    * `WEBGL_debug_shaders.getTranslatedShaderSource()`.
    *
-   * `"hlsl"` makes a Windows persona on a Linux host report HLSL, matching the Direct3D renderer
-   * string it already advertises — without it the Vulkan backend answers with SPIR-V and the two
-   * values contradict each other. Rendering is unaffected.
-   *
-   * OFF by default: the re-translation is a different code path from the one that rendered, so a
-   * shader the real backend accepts but the HLSL translator rejects falls back to the honest
-   * dialect. Turn it on if you hit this specific check. Requires engine support. */
+   * `"hlsl"` is accepted but has NO EFFECT on the current engine (ant0.14 does not implement it):
+   * the launch prints a warning (`shader-dialect-no-effect`) and the environment variable is not set,
+   * so the page keeps reading the real backend's dialect. An unknown value still throws. */
   shaderDialect?: ShaderDialect;
 }
 
@@ -563,6 +560,8 @@ async function launchIncognitoOnce(options: LaunchOptions, note: TicketNote): Pr
   return withRuntimeLaunch({ executablePath: exeOption, runtime, launchTicket, engineVersion, args: argsForTicketDecision(args, (pwOptions as PlaywrightLaunchOptions).env), quiet }, async ({ executable: exe, ticketArgs, engineVersion: resolvedEngine }) => {
   note(sdkFetchedTicket(launchTicket, ticketArgs));
   ensureRunnableHere(exe);
+  // A software-adapter host reports its real GPU strings (default only; the caller's value wins).
+  await applySoftwareGpuDefault(fingerprint as unknown as Record<string, unknown>, identity.identityMode, quiet, undefined, undefined, { version: advisoryEngineVersion(resolvedEngine, exe) });
   // Emitted here, not before the engine is resolved: the GPU/canvas gap warnings depend on the engine release.
   emitCoherenceWarnings(
     { ...fingerprint, proxy: proxyOpt, geoip: false, headless: (pwOptions as PlaywrightLaunchOptions).headless, _userArgs: args ?? [], _cacheDirGiven: cacheDir !== undefined,
@@ -571,7 +570,7 @@ async function launchIncognitoOnce(options: LaunchOptions, note: TicketNote): Pr
   const headed = (pwOptions as PlaywrightLaunchOptions).headless === false;
   // On Linux, point FONTCONFIG_FILE at the bundled metric-compatible clones (Segoe UI, Arial, …).
   const packDir = await fontPackForLaunch(identity.identityMode, resolveFonts, Boolean(quiet));
-  const launchEnv = withShaderDialect(shaderDialect, fontLaunchEnv(exe, (pwOptions as PlaywrightLaunchOptions).env, packDir));
+  const launchEnv = withShaderDialect(shaderDialect, fontLaunchEnv(exe, (pwOptions as PlaywrightLaunchOptions).env, packDir, personaPlatformFor(fingerprint)), quiet);
   const dpr = personaDpr(fingerprint);
   // Schema 4 personas travel in a private file (no profile dir here, so a temp dir, removed when the browser closes).
   const staged = await stagePersonaProfile(fingerprint, exe);
@@ -665,13 +664,15 @@ async function launchPersistentContextOnce(userDataDir: string, options: Persist
   return withRuntimeLaunch({ executablePath: exeOption, runtime, launchTicket, engineVersion, args: argsForTicketDecision(userArgs, (opts as PlaywrightLaunchOptions).env), quiet }, async ({ executable: exe, ticketArgs, engineVersion: resolvedEngine }) => {
   note(sdkFetchedTicket(launchTicket, ticketArgs));
   ensureRunnableHere(exe);
+  // A software-adapter host reports its real GPU strings (default only; the caller's value wins).
+  await applySoftwareGpuDefault(fingerprint as unknown as Record<string, unknown>, identity.identityMode, quiet, undefined, undefined, { version: advisoryEngineVersion(resolvedEngine, exe) });
   // Emitted here, not before the engine is resolved: the GPU/canvas gap warnings depend on the engine release.
   emitCoherenceWarnings(
     { ...fingerprint, proxy: proxyOpt, geoip: false, headless: (pwOptions as PlaywrightLaunchOptions).headless, _userArgs: args ?? [], _cacheDirGiven: cacheDir !== undefined,
       _gpuHostMissing: gpuHostMissingFor(fingerprint as unknown as Record<string, unknown>, identity.identityMode) },
     quiet, process.platform, String(RELEASE.version).split(".")[0], advisoryEngineVersion(resolvedEngine, exe));
   const packDir = await fontPackForLaunch(identity.identityMode, resolveFonts, Boolean(quiet));
-  const ctxEnv = withShaderDialect(shaderDialect, fontLaunchEnv(exe, (opts as PlaywrightLaunchOptions).env, packDir));
+  const ctxEnv = withShaderDialect(shaderDialect, fontLaunchEnv(exe, (opts as PlaywrightLaunchOptions).env, packDir, personaPlatformFor(fingerprint)), quiet);
   const dpr = personaDpr(fingerprint);
   // Schema 4 personas travel in a private file inside the profile directory.
   const stagedPersona = await stagePersonaProfile(fingerprint, exe, userDataDir);
@@ -838,6 +839,8 @@ export async function launchPlan(options: ServeOptions = {}): Promise<LaunchPlan
   }
   return withRuntimeLaunch({ executablePath: exeOption, runtime, launchTicket: manualBinary({ executablePath: exeOption }) ? launchTicket : false, engineVersion, args: argsForTicketDecision(userArgs, callerEnv), quiet }, async ({ executable: exe, ticketArgs, engineVersion: resolvedEngine }) => {
   ensureRunnableHere(exe);
+  // A software-adapter host reports its real GPU strings (default only; the caller's value wins).
+  await applySoftwareGpuDefault(fingerprint as unknown as Record<string, unknown>, identity.identityMode, quiet, undefined, undefined, { version: advisoryEngineVersion(resolvedEngine, exe) });
   // Emitted here, not before the engine is resolved: the GPU/canvas gap warnings depend on the engine release.
   emitCoherenceWarnings(
     { ...fingerprint, proxy: proxyOpt, geoip: false, headless, _userArgs: userArgs ?? [], _cacheDirGiven: cacheDir !== undefined,
@@ -846,10 +849,10 @@ export async function launchPlan(options: ServeOptions = {}): Promise<LaunchPlan
   // Env before the temp dir: withShaderDialect throws on a bad dialect, and nothing must leak then.
   // Layered as launch() does: process.env < font wiring < caller env, then the shader dialect.
   const packDir = await fontPackForLaunch(identity.identityMode, resolveFonts, Boolean(quiet));
-  const planEnv = (exePath: string): Record<string, string> => {
+  const planEnv = (exePath: string, quietDialect = quiet): Record<string, string> => {
     // Both helpers already start from process.env and drop what the caller removed; spreading
     // process.env underneath would bring a caller-removed variable back.
-    const layered = withShaderDialect(shaderDialect, fontLaunchEnv(exePath, callerEnv, packDir)) ?? process.env;
+    const layered = withShaderDialect(shaderDialect, fontLaunchEnv(exePath, callerEnv, packDir, personaPlatformFor(fingerprint)), quietDialect) ?? process.env;
     const out: Record<string, string> = {};
     // undefined and null values are dropped (as Python drops None); the rest are stringified.
     for (const [k, v] of Object.entries(layered)) if (v !== undefined && v !== null) out[k] = String(v);
@@ -889,6 +892,9 @@ export async function launchPlan(options: ServeOptions = {}): Promise<LaunchPlan
     ...FIRST_RUN_HYGIENE_ARGS,
   ];
   if (headless) cdpArgs.push("--headless=new");
+  // Playwright's launch() also passes --disable-backgrounding-occluded-windows; a headful direct
+  // spawn adds it so a covered window is not reported hidden (see HEADFUL_ARGS).
+  cdpArgs.push(...headfulArgs(headless, engineArgs));
   if (proxyOpt?.server) {
     cdpArgs.push(`--proxy-server=${proxyOpt.server}`);
     // A caller's own --proxy-bypass-list wins, as it does under Playwright (args come last).
@@ -925,7 +931,7 @@ export async function launchPlan(options: ServeOptions = {}): Promise<LaunchPlan
         // The engine that starts is the one that was checked: spawn() resolves the binary again, and a
         // different one has not been probed for the persona's format and requirements.
         if (fresh.executable !== exe) await assertPersonaFitsEngine(fingerprint.fingerprintProfile, fresh.executable);
-        const freshEnv = planEnv(fresh.executable);
+        const freshEnv = planEnv(fresh.executable, true);
         return new Promise<ChildProcess>((resolve, reject) => {
           const freshPlan = ticketedPlanFor([...gateWebrtcArgs(rawEngineArgs, fresh.engineVersion, true, Boolean(proxyOpt?.server)), ...cdpArgs, ...fresh.ticketArgs, ...startUrlArgs], freshEnv, callerEnv);
           const child = spawn(fresh.executable, freshPlan.args,

@@ -134,7 +134,7 @@ def test_synthetic_template_env_and_missing_source(tmp_path, monkeypatch):
 def test_new_api_rejects_legacy_and_camel_case_options(monkeypatch):
     for key, value in (
         ("fingerprint", "seed"), ("fingerprint_profile", profile()),
-        ("light_stealth", True), ("profile", "auto"), ("profile_select", {}),
+        ("light_stealth", True), ("light_profile", True), ("profile", "auto"), ("profile_select", {}),
     ):
         with pytest.raises(ValueError, match="identity.*overrides"):
             ant0browser._prepare({key: value})
@@ -146,10 +146,11 @@ def test_new_api_rejects_legacy_and_camel_case_options(monkeypatch):
 
 def test_native_has_no_identity_defaults_but_keeps_network_policy(monkeypatch):
     stub_runtime_launch(monkeypatch)
-    forbidden = ("--fingerprint-platform=", "--fingerprint-brand=", "--accept-lang=", "--lang=", "--timezone=")
+    forbidden = ("--fingerprint-platform=", "--accept-lang=", "--lang=", "--timezone=")
     for options in ({"identity": {"mode": "native"}}, {}):
         _exe, args, _kwargs, *_rest = ant0browser._prepare({**options, "quiet": True})
         assert not any(arg.startswith(forbidden) for arg in args)
+        assert "--fingerprint-brand=chrome" in args  # native presents the Google Chrome brand
     assert "--webrtc-ip-handling-policy=disable_non_proxied_udp" in args
 
 
@@ -193,9 +194,9 @@ def test_persona_os_drives_platform_switch_for_cross_host_coherence():
     # Personas are plain-Chrome captures, so they present as Google Chrome (not the build's Chromium
     # brand), else navigator.userAgentData mismatches the UA (a UA/UA-CH mismatch).
     assert options["brand"] == "chrome"
-    # native carries no persona, so no platform/brand is derived (native must emit no identity defaults).
+    # native carries no persona, so no platform is derived; it still presents as Google Chrome.
     native = resolve_identity({"mode": "native"})[1]
-    assert "platform" not in native and "brand" not in native
+    assert "platform" not in native and native["brand"] == "chrome"
 
 
 def test_persona_platform_and_brand_switches_emitted_and_overrides_win(monkeypatch):

@@ -1,6 +1,6 @@
 {
   "name": "ant0-browser",
-  "version": "0.2.2",
+  "version": "0.2.3-beta.2",
   "description": "Playwright SDK for launching a separately installed Ant0 Browser engine.",
   "type": "module",
   "main": "./dist/index.js",
