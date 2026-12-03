@@ -318,7 +318,10 @@ def _playwright_failure(extra_lines):
 
 def _full_chain(exc):
     import traceback
-    text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    # Not format_exception: Python 3.13+ prints the failing statement's source, which is this test's own
+    # call text (it names SECRET_TICKET). Use the exception text plus the frame locations.
+    text = "".join(traceback.format_exception_only(type(exc), exc))
+    text += "\n".join(f"{f.filename}:{f.lineno} {f.name}" for f in traceback.extract_tb(exc.__traceback__))
     seen, node, parts = set(), exc, []
     while node is not None and id(node) not in seen:  # also the hidden links format_exception may skip
         seen.add(id(node))
@@ -402,11 +405,14 @@ def _generic_failure():
 
 def _assert_clean(exc):
     import traceback
-    blob = "\n".join([str(exc), repr(exc), "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))]
-                      + [str(v) for v in getattr(exc, "__dict__", {}).values()])
+    # Python 3.13+ prints the whole source statement of a failing frame, which here is this test file's
+    # own call text (it names SECRET_TICKET). Check the exception text and the frame locations instead.
+    blob = "\n".join([str(exc), repr(exc)] + [str(v) for v in getattr(exc, "__dict__", {}).values()])
     node, seen = exc, set()
     while node is not None and id(node) not in seen:
         seen.add(id(node))
+        blob += "\n" + "".join(traceback.format_exception_only(type(node), node))
+        blob += "\n".join(f"{f.filename}:{f.lineno} {f.name}" for f in traceback.extract_tb(node.__traceback__))
         blob += f"\n{node!s} {node!r} {getattr(node, '__dict__', {})}"
         node = node.__cause__ or node.__context__
     assert "SECRET" not in blob, blob

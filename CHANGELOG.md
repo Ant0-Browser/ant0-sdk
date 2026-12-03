@@ -4,11 +4,29 @@ Ant0 Browser SDK releases (npm `ant0-browser`, PyPI `ant0-browser`). Node and Py
 
 ## Unreleased
 
+## 0.2.3 (2026-12-03)
+
+npm `0.2.3` (`latest`), PyPI `0.2.3`. Stable release with the changes from 0.2.3-beta.1 to beta.4 below: identities follow the host OS, the Translate fix for Playwright 1.65, installed browsers launch again on Linux after their first start, and the Node.js 22 / Python 3.10 floors.
+
+## 0.2.3-beta.4 (2026-12-03)
+
+npm `0.2.3-beta.4`, PyPI `0.2.3b4`.
+
+- On Linux, launching an installed Ant0 browser no longer fails with `browser.unexpected_file` after the browser has been started once (the engine's empty `extensions` folder and the SDK's generated font configuration are accepted).
+
+## 0.2.3-beta.3 (2026-12-03)
+
+npm `0.2.3-beta.3`, PyPI `0.2.3b3`.
+
+- `launch()` and `launch_persistent_context()` always disable Chrome's `Translate` feature themselves. Playwright 1.65 stopped disabling it by default, so with a newer Playwright the translate bubble came back in Ant0 launches.
+- The Node SDK now requires Node.js 22 or newer (`engines.node` `>=22`; tested on 22, 24 and 26).
+- The Python SDK now requires Python 3.10 or newer (`requires-python` `>=3.10`; tested on 3.10 to 3.14).
+
 ## 0.2.3-beta.2 (2026-12-02)
 
 npm `0.2.3-beta.2`, PyPI `0.2.3b2`.
 
-- The option `lightStealth` (Python `light_stealth`) is renamed `lightProfile` (`light_profile`). It does the same thing: a seed-derived bundle of hardware concurrency, device memory, color depth, pixel ratio and touch points. The old name stays as a deprecated alias with the same values; using it emits a `DeprecationWarning` (Node: once per process, code `ANT0_DEP_LIGHT_STEALTH`; Python: `warnings.warn`, which Python hides by default unless run with `-W default` or under pytest); passing both with different values throws `sdk.light_profile_conflict`. Nothing is written to disk or sent to the daemon under either name, so no stored data changes.
+- Internal rename: the SDK's fingerprint option builder calls its seed-derived hardware bundle `lightProfile` (Python `light_profile`) instead of `lightStealth` (`light_stealth`). Neither name is a `launch()` option: top-level light options were removed earlier with the identity API (see docs/FINGERPRINT-MODES.md, "Removed APIs") and are still rejected with `sdk.identity_invalid`. Nothing changes for code that uses the public API. (An earlier version of this entry described `lightStealth` as a deprecated launch option alias; that was wrong.)
 - Repeated clicks inside the same element land on slightly different points.
 - On Linux, a work area that ends past the screen edge starts at the screen origin, at any width.
 - Headful direct launches keep windows active when another window covers them.
