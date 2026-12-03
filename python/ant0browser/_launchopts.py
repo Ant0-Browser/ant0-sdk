@@ -193,6 +193,10 @@ DROPPED_PLAYWRIGHT_DISABLED_FEATURES = ("HttpsUpgrades", "BoundaryEventDispatchT
 #: upgrades to https: when TLS works and falls back to http: when it does not, as in a normal Chrome.
 PLAYWRIGHT_KEPT_DISABLED_FEATURE = "HttpsFirstBalancedModeAutoEnable"
 
+#: Always disabled on a Playwright launch, whatever the installed Playwright version. Playwright up to 1.61
+#: disables ``Translate`` by default and 1.65 no longer does, so the SDK adds it itself.
+PLAYWRIGHT_ALWAYS_DISABLED_FEATURES = ("Translate",)
+
 #: The one feature Playwright disables by default that real Chrome does not. Disabling it makes a
 #: cross-site iframe's ``localStorage`` read back UNPARTITIONED (a site can track across top-level sites
 #: inside one profile) or throw ``SecurityError``, where real Chrome reads a partitioned ``null``. It is
@@ -360,10 +364,11 @@ def playwright_feature_args(args, ignore_default_args=None, defaults="installed"
     # be (returned [] above) the feature lists are not touched at all, nothing added, nothing removed.
     # A feature the caller enables explicitly (--enable-features) is taken OUT of this disabled list, whether
     # Playwright's own list or our addition put it there, so it is never in both lists (disable would win).
-    managed = (*DROPPED_PLAYWRIGHT_DISABLED_FEATURES, PLAYWRIGHT_KEPT_DISABLED_FEATURE)
+    managed = (*DROPPED_PLAYWRIGHT_DISABLED_FEATURES, *PLAYWRIGHT_ALWAYS_DISABLED_FEATURES, PLAYWRIGHT_KEPT_DISABLED_FEATURE)
     disabled = [n for n in defaults["disabled"] if n not in DROPPED_PLAYWRIGHT_DISABLED_FEATURES]
-    if PLAYWRIGHT_KEPT_DISABLED_FEATURE not in disabled:
-        disabled.append(PLAYWRIGHT_KEPT_DISABLED_FEATURE)
+    for f in (*PLAYWRIGHT_ALWAYS_DISABLED_FEATURES, PLAYWRIGHT_KEPT_DISABLED_FEATURE):
+        if f not in disabled:
+            disabled.append(f)
     caller_enabled = _caller_enabled_features(args)
     disabled = [n for n in disabled if not (n in managed and n in caller_enabled)]
     out = ["--disable-features=" + ",".join(disabled)] if disabled else []

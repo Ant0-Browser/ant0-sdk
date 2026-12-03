@@ -18,22 +18,20 @@ Direct SDK launches require all of the following:
 2. Complete sign-in in the Ant0 application; its local `ant0d` daemon uses that signed-in, licensed state to provide launch tickets.
 3. Set `ANT0_BROWSER_BINARY` to the absolute path of that installation's engine executable before starting Node.js.
 
-The SDK checks that the executable is an Ant0 build; stock Chrome or Chromium is not a substitute. SDK package version `0.2.3-beta.2` and the installed engine release version are independent.
+The SDK checks that the executable is an Ant0 build; stock Chrome or Chromium is not a substitute. SDK package version `0.2.3` and the installed engine release version are independent.
 
 ## Install
 
 ```bash
-npm install ant0-browser@0.2.3-beta.2
+npm install ant0-browser@0.2.3
 ```
-
-This is a beta release, published under the npm `beta` dist-tag (`npm install ant0-browser@beta`); `npm install ant0-browser` (the `latest` tag) keeps installing the current stable release, 0.2.2, until a stable 0.2.3 ships.
 
 ```bash
-# pin the exact beta for reproducible installs
-npm install --save-exact ant0-browser@0.2.3-beta.2
+# pin the exact version for reproducible installs
+npm install --save-exact ant0-browser@0.2.3
 ```
 
-Package metadata declares Node.js 18 or newer. See the qualification table below for tested environments.
+Package metadata declares Node.js 22 or newer. See the qualification table below for tested environments.
 
 ## Quick start
 
@@ -120,7 +118,7 @@ See [SDK network details](https://docs.ant0.link/sdk#network) and the [Ant0 Priv
 
 ## Runtime and qualification
 
-The package declares Node.js `>=18`. The table below is the qualification of the previous release; this release is being requalified and its results are recorded in the release notes. The declared minimum is not a claim that every minimum-version/platform combination has been tested.
+The package declares Node.js `>=22`. The table below is the qualification of the previous release; this release is being requalified and its results are recorded in the release notes. The declared minimum is not a claim that every minimum-version/platform combination has been tested.
 
 | Platform | Tested runtime |
 | --- | --- |

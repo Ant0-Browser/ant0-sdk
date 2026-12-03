@@ -347,7 +347,6 @@ describe("engineSupportsWebrtcIp / gateWebrtcIpArgs", () => {
     it("derives the list from the Playwright actually installed", () => {
       const live = installedPlaywrightDisabledFeatures();
       expect(live).toBeDefined();
-      expect(live).toContain("Translate");
       expect(live).not.toContain("ThirdPartyStoragePartitioning");
     });
     it("emits the derived list, and nothing when it cannot be derived", () => {
@@ -357,14 +356,26 @@ describe("engineSupportsWebrtcIp / gateWebrtcIpArgs", () => {
       expect(arg).toMatch(/^--disable-features=/);
       expect(arg).not.toContain("ThirdPartyStoragePartitioning");
     });
+    it("always disables Translate, with a 1.61-style list that has it and a 1.65-style list that lacks it", () => {
+      const old161 = playwrightFeatureArgs([], ["--enable-automation"], ["AvoidX", "Translate"]);
+      const new165 = playwrightFeatureArgs([], ["--enable-automation"], ["AvoidX"]);
+      expect(old161).toEqual(["--disable-features=AvoidX,Translate,HttpsFirstBalancedModeAutoEnable"]);
+      expect(new165).toEqual(["--disable-features=AvoidX,Translate,HttpsFirstBalancedModeAutoEnable"]);
+      for (const defaults of [["AvoidX", "Translate"], ["AvoidX"]]) {
+        const merged = withPlaywrightFeatureDefaults(["--x"], undefined, true, defaults);
+        const dis = merged.filter((a) => a.startsWith("--disable-features="));
+        expect(dis).toHaveLength(1);
+        expect(dis[0].slice("--disable-features=".length).split(",").filter((n) => n === "Translate")).toHaveLength(1);
+      }
+    });
     it("stays out of the way when every Playwright default is ignored", () => {
       expect(playwrightFeatureArgs([], true, ["A", "B"])).toEqual([]);
     });
     it("only an exact copy of Playwright's default argument counts as ignoring it; a bare entry does not", () => {
       const d = { disabledFull: ["A", "ThirdPartyStoragePartitioning", "B"], disabled: ["A", "B"], enabled: ["Cdp"] };
       expect(playwrightFeatureArgs([], ["--disable-features=A,ThirdPartyStoragePartitioning,B"], d)).toEqual([]);
-      expect(playwrightFeatureArgs([], ["--disable-features"], d)).toEqual(["--disable-features=A,B,HttpsFirstBalancedModeAutoEnable", "--enable-features=Cdp"]);
-      expect(playwrightFeatureArgs([], ["--disable-features=X"], d)).toEqual(["--disable-features=A,B,HttpsFirstBalancedModeAutoEnable", "--enable-features=Cdp"]);
+      expect(playwrightFeatureArgs([], ["--disable-features"], d)).toEqual(["--disable-features=A,B,Translate,HttpsFirstBalancedModeAutoEnable", "--enable-features=Cdp"]);
+      expect(playwrightFeatureArgs([], ["--disable-features=X"], d)).toEqual(["--disable-features=A,B,Translate,HttpsFirstBalancedModeAutoEnable", "--enable-features=Cdp"]);
     });
     it("merges with the SDK's and the caller's lists instead of replacing them", () => {
       const d = { disabledFull: ["A", "ThirdPartyStoragePartitioning"], disabled: ["A"], enabled: ["Cdp"] };
@@ -434,7 +445,7 @@ describe("engineSupportsWebrtcIp / gateWebrtcIpArgs", () => {
     });
     it("no longer disables HttpsUpgrades or BoundaryEventDispatchTracksNodeRemoval, and disables HFM once", () => {
       const out = playwrightFeatureArgs([], undefined, defaults("A", ...DROPPED, "B"));
-      expect(names(out)).toEqual(["A", "B", HFM]);
+      expect(names(out)).toEqual(["A", "B", "Translate", HFM]);
     });
     it("keeps HFM once whether Playwright lists it or not", () => {
       for (const d of [defaults("A", "HttpsUpgrades"), defaults("A", HFM, "HttpsUpgrades")]) {

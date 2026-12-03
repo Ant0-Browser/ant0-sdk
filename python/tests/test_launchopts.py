@@ -386,11 +386,18 @@ def test_installed_playwright_list_when_playwright_is_present():
         assert live and "ThirdPartyStoragePartitioning" not in live
 
 
+def test_translate_is_always_disabled_for_old_and_new_playwright_defaults():
+    expected = ["--disable-features=AvoidX,Translate,HttpsFirstBalancedModeAutoEnable"]
+    for disabled in (["AvoidX", "Translate"], ["AvoidX"]):  # 1.61-style and 1.65-style
+        d = {"disabled_full": disabled, "disabled": disabled, "enabled": []}
+        assert _lo.playwright_feature_args([], ["--enable-automation"], d) == expected
+
+
 def test_playwright_feature_args_ignores_only_an_exact_copy_of_the_default():
     d = {"disabled_full": ["A", "ThirdPartyStoragePartitioning", "B"], "disabled": ["A", "B"], "enabled": ["Cdp"]}
     assert _lo.playwright_feature_args([], True, d) == []
     assert _lo.playwright_feature_args([], ["--disable-features=A,ThirdPartyStoragePartitioning,B"], d) == []
-    both = ["--disable-features=A,B,HttpsFirstBalancedModeAutoEnable", "--enable-features=Cdp"]
+    both = ["--disable-features=A,B,Translate,HttpsFirstBalancedModeAutoEnable", "--enable-features=Cdp"]
     assert _lo.playwright_feature_args([], ["--disable-features"], d) == both  # a bare entry ignores nothing
     assert _lo.playwright_feature_args([], ["--disable-features=X"], d) == both
 
@@ -400,7 +407,7 @@ def test_playwright_feature_args_merge_with_sdk_and_caller_lists(monkeypatch):
     merged = _lo.with_playwright_feature_defaults(["--disable-features=BrowsingTopics", "--enable-features=WebBluetooth", "--x"])
     dis = [a for a in merged if a.startswith("--disable-features=")]
     en = [a for a in merged if a.startswith("--enable-features=")]
-    assert dis == ["--disable-features=A,HttpsFirstBalancedModeAutoEnable,BrowsingTopics," + ",".join(_lo.DOM_STORAGE_SQLITE_FEATURES)]  # launch paths pin here
+    assert dis == ["--disable-features=A,Translate,HttpsFirstBalancedModeAutoEnable,BrowsingTopics," + ",".join(_lo.DOM_STORAGE_SQLITE_FEATURES)]  # launch paths pin here
     assert en == ["--enable-features=Cdp,WebBluetooth"]
 
 
@@ -459,7 +466,7 @@ def test_a_switch_the_caller_passes_in_args_is_not_ignored_so_it_survives():
 def test_http_upgrade_and_boundary_event_features_are_no_longer_disabled():
     out = _lo.playwright_feature_args([], None, _defaults("A", *_DROPPED, "B"))
     names = out[0].split("=", 1)[1].split(",")
-    assert names == ["A", "B", _HFM]  # exactly the two dropped, HttpsFirstBalancedModeAutoEnable added once
+    assert names == ["A", "B", "Translate", _HFM]  # the dropped features gone; Translate and HttpsFirstBalancedModeAutoEnable added once
     assert not set(_DROPPED) & set(names)
 
 

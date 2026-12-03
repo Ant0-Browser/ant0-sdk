@@ -172,6 +172,10 @@ export const DROPPED_PLAYWRIGHT_DISABLED_FEATURES: readonly string[] = ["HttpsUp
  * upgrades to https: when TLS works and falls back to http: when it does not, as in a normal Chrome. */
 export const PLAYWRIGHT_KEPT_DISABLED_FEATURE = "HttpsFirstBalancedModeAutoEnable";
 
+/** Always disabled on a Playwright launch, whatever the installed Playwright version. playwright-core up to
+ * 1.61 disables `Translate` by default and 1.65 no longer does, so the SDK adds it itself. */
+export const PLAYWRIGHT_ALWAYS_DISABLED_FEATURES: readonly string[] = ["Translate"];
+
 /** The one feature Playwright disables by default that real Chrome does not. Disabling it makes a
  * cross-site iframe's `localStorage` read back UNPARTITIONED (a site can track across top-level
  * sites inside one profile) or throw `SecurityError`, where real Chrome reads a partitioned `null`.
@@ -342,9 +346,11 @@ export function playwrightFeatureArgs(
   // (returned [] above) the feature lists are not touched at all, nothing added, nothing removed.
   // A feature the caller enables explicitly (--enable-features) is taken OUT of this disabled list, whether
   // Playwright's own list or our addition put it there, so it is never in both lists (disable would win).
-  const managed = [...DROPPED_PLAYWRIGHT_DISABLED_FEATURES, PLAYWRIGHT_KEPT_DISABLED_FEATURE];
+  const managed = [...DROPPED_PLAYWRIGHT_DISABLED_FEATURES, ...PLAYWRIGHT_ALWAYS_DISABLED_FEATURES, PLAYWRIGHT_KEPT_DISABLED_FEATURE];
   let disabled = d.disabled.filter((n) => !DROPPED_PLAYWRIGHT_DISABLED_FEATURES.includes(n));
-  if (!disabled.includes(PLAYWRIGHT_KEPT_DISABLED_FEATURE)) disabled.push(PLAYWRIGHT_KEPT_DISABLED_FEATURE);
+  for (const f of [...PLAYWRIGHT_ALWAYS_DISABLED_FEATURES, PLAYWRIGHT_KEPT_DISABLED_FEATURE]) {
+    if (!disabled.includes(f)) disabled.push(f);
+  }
   const callerEnabled = callerEnabledFeatures(args);
   disabled = disabled.filter((n) => !(managed.includes(n) && callerEnabled.includes(n)));
   const out = disabled.length ? [`--disable-features=${disabled.join(",")}`] : [];
