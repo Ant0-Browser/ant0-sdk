@@ -26,7 +26,7 @@ npm `0.2.3-beta.3`, PyPI `0.2.3b3`.
 
 npm `0.2.3-beta.2`, PyPI `0.2.3b2`.
 
-- Internal rename: the SDK's fingerprint option builder calls its seed-derived hardware bundle `lightProfile` (Python `light_profile`) instead of `lightStealth` (`light_stealth`). Neither name is a `launch()` option: top-level light options were removed earlier with the identity API (see docs/FINGERPRINT-MODES.md, "Removed APIs") and are still rejected with `sdk.identity_invalid`. Nothing changes for code that uses the public API. (An earlier version of this entry described `lightStealth` as a deprecated launch option alias; that was wrong.)
+- Internal rename: the SDK's fingerprint option builder calls its seed-derived hardware bundle `lightProfile` (Python `light_profile`) instead of `lightStealth` (`light_stealth`). Neither name is a `launch()` option: top-level light options were removed earlier with the identity API and are still rejected with `sdk.identity_invalid`. Nothing changes for code that uses the public API. (An earlier version of this entry described `lightStealth` as a deprecated launch option alias; that was wrong.)
 - Repeated clicks inside the same element land on slightly different points.
 - On Linux, a work area that ends past the screen edge starts at the screen origin, at any width.
 - Headful direct launches keep windows active when another window covers them.
